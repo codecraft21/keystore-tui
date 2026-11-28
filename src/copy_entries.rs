@@ -1,5 +1,7 @@
 //! Copying entries from another keystore: the list in which they are chosen,
 //! and adding the chosen ones to the open keystore.
+use std::collections::HashSet;
+
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
@@ -59,6 +61,8 @@ pub struct Selection {
     entries: Vec<KeystoreEntry>,
     /// Whether each entry can be copied, needs a key password, or is blocked.
     availability: Vec<Availability>,
+    /// Whether each entry's alias already exists in the open keystore.
+    taken: Vec<bool>,
     chosen: Vec<bool>,
     cursor: ListState,
 }
@@ -68,8 +72,20 @@ impl Selection {
         file: String,
         source: Document,
         entries: Vec<KeystoreEntry>,
+        existing: &[KeystoreEntry],
         allows_secret_keys: bool,
     ) -> Self {
+        let existing_aliases: HashSet<String> = existing
+            .iter()
+            .map(|entry| entry.alias.to_lowercase())
+            .collect();
+        let taken = entries
+            .iter()
+            .map(|entry| {
+                !existing_aliases.is_empty()
+                    && existing_aliases.contains(&entry.alias.to_lowercase())
+            })
+            .collect();
         let availability = entries
             .iter()
             .enumerate()
@@ -102,6 +118,7 @@ impl Selection {
             cursor: ListState::default().with_selected((!entries.is_empty()).then_some(0)),
             entries,
             availability,
+            taken,
         }
     }
 
@@ -170,10 +187,9 @@ impl Selection {
         }
     }
 
-    /// Draws the list over the main view. `existing` are the open
-    /// keystore's entries, whose aliases cannot be used again, and `error`
-    /// is shown in red below the list.
-    pub fn draw(&mut self, frame: &mut Frame, existing: &[KeystoreEntry], error: Option<&str>) {
+    /// Draws the list over the main view. `error` is shown in red below the
+    /// list.
+    pub fn draw(&mut self, frame: &mut Frame, error: Option<&str>) {
         let area = frame.area().inner(Margin {
             horizontal: 2,
             vertical: 1,
@@ -193,9 +209,7 @@ impl Selection {
             status,
         );
         let items = self.entries.iter().enumerate().map(|(index, entry)| {
-            let taken = existing
-                .iter()
-                .any(|other| other.alias.to_lowercase() == entry.alias.to_lowercase());
+            let taken = self.taken[index];
             let (mark, note) = match self.availability[index] {
                 Availability::Blocked(reason) => ("[-]", format!(" ({reason})")),
                 Availability::Ready if taken => (self.mark(index), " (alias exists)".into()),
@@ -253,7 +267,13 @@ impl App {
             .document
             .as_ref()
             .is_none_or(|document| document.format() != Format::Jks);
-        self.copying = Some(Selection::new(file, source, entries, allows_secret_keys));
+        self.copying = Some(Selection::new(
+            file,
+            source,
+            entries,
+            &self.entries,
+            allows_secret_keys,
+        ));
         if single {
             self.copy_chosen();
         }
@@ -302,7 +322,7 @@ impl App {
         }
         // Entries skipped because their alias exists, in the open keystore or
         // earlier in this copy, are not asked for.
-        let mut aliases: Vec<String> = self
+        let mut aliases: HashSet<String> = self
             .entries
             .iter()
             .map(|entry| entry.alias.to_lowercase())
@@ -312,10 +332,9 @@ impl App {
             .copied()
             .filter(|&index| {
                 let alias = selection.entries[index].alias.to_lowercase();
-                if aliases.contains(&alias) {
+                if !aliases.insert(alias) {
                     return false;
                 }
-                aliases.push(alias);
                 selection.availability[index] == Availability::NeedsPassword
             })
             .collect();
@@ -366,15 +385,16 @@ impl App {
         let Some(document) = &mut self.document else {
             return;
         };
+        let mut existing: HashSet<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.alias.to_lowercase())
+            .collect();
         let (mut copied, mut skipped, mut failed) = (0, Vec::new(), None);
         for index in picked {
             // Aliases are stored in lower case, as Java looks them up.
             let alias = selection.entries[index].alias.to_lowercase();
-            if self
-                .entries
-                .iter()
-                .any(|entry| entry.alias.to_lowercase() == alias)
-            {
+            if existing.contains(&alias) {
                 skipped.push(alias);
                 continue;
             }
@@ -392,7 +412,10 @@ impl App {
                     }
                 });
             match result {
-                Ok(_) => copied += 1,
+                Ok(_) => {
+                    existing.insert(alias);
+                    copied += 1;
+                }
                 Err(error) => {
                     failed = Some(format!(" '{alias}' failed: {error}"));
                     break;
@@ -417,19 +440,23 @@ mod tests {
     use super::*;
     use crate::keystore::Writable;
 
-    #[test]
-    fn secret_keys_are_not_copied() {
-        let entry = KeystoreEntry {
-            alias: "aes".into(),
+    fn dummy_entry(alias: &str, kind: Kind) -> KeystoreEntry {
+        KeystoreEntry {
+            alias: alias.into(),
             certificate: None,
             content: Content::Certificates {
-                kind: Kind::SecretKey,
+                kind,
                 certificates: vec![],
             },
             chain_warning: None,
-        };
+        }
+    }
+
+    #[test]
+    fn secret_keys_are_not_copied() {
+        let entry = dummy_entry("aes", Kind::SecretKey);
         let source = Document::jks(Writable::empty(true), "");
-        let mut selection = Selection::new("source.jceks".into(), source, vec![entry], true);
+        let mut selection = Selection::new("source.jceks".into(), source, vec![entry], &[], true);
         let reason = "its key cannot be read";
         assert_eq!(selection.availability, [Availability::Blocked(reason)]);
         // It is not chosen with the others.
@@ -438,21 +465,39 @@ mod tests {
         assert_eq!(selection.item(0, None).err().as_deref(), Some(reason));
 
         // Copying into JKS blocks secret keys up front.
-        let entry = KeystoreEntry {
-            alias: "aes".into(),
-            certificate: None,
-            content: Content::Certificates {
-                kind: Kind::SecretKey,
-                certificates: vec![],
-            },
-            chain_warning: None,
-        };
+        let entry = dummy_entry("aes", Kind::SecretKey);
         let source = Document::jks(Writable::empty(true), "");
-        let mut selection = Selection::new("source.jceks".into(), source, vec![entry], false);
+        let mut selection = Selection::new("source.jceks".into(), source, vec![entry], &[], false);
         let jks_reason = "a JKS keystore cannot hold secret keys";
         assert_eq!(selection.availability, [Availability::Blocked(jks_reason)]);
         selection.toggle_all();
         assert_eq!(selection.chosen, [false]);
         assert_eq!(selection.item(0, None).err().as_deref(), Some(jks_reason));
+    }
+
+    #[test]
+    fn taken_aliases_are_precomputed_case_insensitively() {
+        let existing = vec![
+            dummy_entry("RootCA", Kind::TrustedCertificate),
+            dummy_entry("server", Kind::TrustedCertificate),
+        ];
+        let entries = vec![
+            dummy_entry("rootca", Kind::TrustedCertificate),
+            dummy_entry("SERVER", Kind::TrustedCertificate),
+            dummy_entry("fresh", Kind::TrustedCertificate),
+        ];
+        let source = Document::jks(Writable::empty(true), "");
+        let selection = Selection::new("source.jks".into(), source, entries, &existing, true);
+        assert_eq!(selection.taken, [true, true, false]);
+
+        let source = Document::jks(Writable::empty(true), "");
+        let selection = Selection::new(
+            "source.jks".into(),
+            source,
+            vec![dummy_entry("rootca", Kind::TrustedCertificate)],
+            &[],
+            true,
+        );
+        assert_eq!(selection.taken, [false]);
     }
 }
