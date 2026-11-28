@@ -1009,7 +1009,7 @@ impl App {
         } else if let Some(selection) = &mut self.copying {
             frame.render_widget(Paragraph::new(shortcuts), help);
             let error = self.message.as_ref().map(|(message, _)| message.as_str());
-            selection.draw(frame, &self.entries, error);
+            selection.draw(frame, error);
         } else if let Some(form) = self.generating.as_ref().or(self
             .requesting
             .as_ref()
