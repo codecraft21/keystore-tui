@@ -8,6 +8,7 @@ use std::{
     borrow::Cow,
     cell::{OnceCell, Ref, RefCell},
     fmt::{Display, Write as _},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -156,6 +157,7 @@ struct RenderCache {
     asn1: OnceCell<(Text<'static>, bool)>,
     pem: OnceCell<Text<'static>>,
     details: RefCell<Option<(bool, bool, Text<'static>)>>,
+    diagnostics: RefCell<Option<(RangeInclusive<i64>, Text<'static>)>>,
     /// The cached pane's wrapped rows, for the pane, SHA-1 choice, and width
     /// it was wrapped for.
     rows: RefCell<Option<(RowsKey, Vec<usize>)>>,
@@ -208,7 +210,6 @@ fn borrowed_line<'a>(line: &'a Line<'_>) -> Line<'a> {
 enum Rendered<'a> {
     Borrowed(&'a Text<'static>),
     Guard(Ref<'a, Text<'static>>),
-    Owned(Text<'static>),
 }
 
 impl std::ops::Deref for Rendered<'_> {
@@ -217,7 +218,6 @@ impl std::ops::Deref for Rendered<'_> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Borrowed(text) => text,
-            Self::Owned(text) => text,
             Self::Guard(text) => text,
         }
     }
@@ -488,7 +488,24 @@ impl EntryDetails {
             }
             Pane::Diagnostics => {
                 if let View::Chain(chain) = &self.view {
-                    return Rendered::Owned(chain.diagnostics(now));
+                    let mut cache = self.cache.diagnostics.borrow_mut();
+                    if !cache
+                        .as_ref()
+                        .is_some_and(|(window, _)| window.contains(&now))
+                    {
+                        *cache = Some((chain.diagnostics_window(now), chain.diagnostics(now)));
+                        let mut rows = self.cache.rows.borrow_mut();
+                        if rows
+                            .as_ref()
+                            .is_some_and(|(key, _)| key.0 == Pane::Diagnostics)
+                        {
+                            *rows = None;
+                        }
+                    }
+                    drop(cache);
+                    return Rendered::Guard(Ref::map(self.cache.diagnostics.borrow(), |cache| {
+                        &cache.as_ref().unwrap().1
+                    }));
                 }
             }
             Pane::Details => {}
@@ -562,8 +579,9 @@ impl EntryDetails {
     }
 
     /// `row_starts` of the cached `text` that the pane shows, wrapped again
-    /// only when the pane, the SHA-1 choice, or the width changes. The
-    /// expiry only colours the details, so it does not change their rows.
+    /// only when the pane, the SHA-1 choice, the width, or the diagnostics
+    /// validity window changes. The expiry only colours the details, so it
+    /// does not change their rows.
     fn cached_row_starts(&self, text: &Text, width: u16) -> Ref<'_, [usize]> {
         let key = (self.pane, self.sha1, width);
         let mut rows = self.cache.rows.borrow_mut();
@@ -689,22 +707,13 @@ impl EntryDetails {
         let page = inner.height.max(1);
         let (max_scroll, scroll) = {
             let text = self.text(now);
-            // The diagnostics depend on the time, so only they are wrapped each frame.
-            let owned;
-            let cached;
-            let starts: &[usize] = if let Rendered::Owned(text) = &text {
-                owned = row_starts(text, inner.width);
-                &owned
-            } else {
-                cached = self.cached_row_starts(&text, inner.width);
-                &cached
-            };
+            let starts = self.cached_row_starts(&text, inner.width);
             let total = starts[starts.len() - 1];
             let max_scroll =
                 u16::try_from(total.saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
             let scroll = self.scroll.min(max_scroll);
             // Only the lines holding the shown rows are wrapped and drawn.
-            let (lines, offset) = shown_lines(starts, usize::from(scroll), inner.height);
+            let (lines, offset) = shown_lines(&starts, usize::from(scroll), inner.height);
             frame.render_widget(
                 Paragraph::new(text.borrowed(lines))
                     .wrap(Wrap { trim: false })
@@ -882,12 +891,95 @@ mod tests {
         view.handle_key(KeyCode::Char('a'));
         draw(&mut view, 60, 24);
         assert_eq!(key(&view), Some((Pane::Asn1, true, 58)));
-        // The diagnostics are wrapped on each frame and leave the cache alone.
+        // Diagnostics are also cached and reused across frames.
         view.handle_key(KeyCode::Char('d'));
-        let wrapped = rows(&view);
         assert!(draw(&mut view, 60, 24).contains("[PASS]"));
+        assert_eq!(key(&view), Some((Pane::Diagnostics, true, 58)));
+        let wrapped = rows(&view);
+        draw(&mut view, 60, 24);
         assert_eq!(rows(&view), wrapped);
-        assert_eq!(key(&view), Some((Pane::Asn1, true, 58)));
+    }
+
+    #[test]
+    fn diagnostics_cache_reuses_text_and_rows_until_validity_boundary_crosses() {
+        use crown::asn1::Asn1Time;
+        let data = entry(vec![
+            metadata_certificate("leaf", "root", &[1], &[]),
+            metadata_certificate("root", "root", &[2], &[]),
+        ]);
+        let mut view = EntryDetails::new(&data, Path::new(""));
+        let View::Chain(chain) = &mut view.view else {
+            panic!("a certificate entry shows its chain");
+        };
+        // Give leaf [2025-01-01, 2027-01-01] and root [2026-01-01, 2028-01-01]
+        // so the chain has four distinct validity boundaries.
+        let t1 = Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap();
+        let t2 = Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap();
+        let t3 = Asn1Time::new(2027, 1, 1, 0, 0, 0, true).unwrap();
+        let t4 = Asn1Time::new(2028, 1, 1, 0, 0, 0, true).unwrap();
+        let leaf = chain.metadata[0].as_mut().unwrap();
+        leaf.not_before = t1;
+        leaf.not_after = t3;
+        let root = chain.metadata[1].as_mut().unwrap();
+        root.not_before = t2;
+        root.not_after = t4;
+        let (u1, u2, u3, u4) = (t1.to_unix(), t2.to_unix(), t3.to_unix(), t4.to_unix());
+
+        view.handle_key(KeyCode::Char('d'));
+        assert!(view.cache.diagnostics.borrow().is_none());
+
+        // Before both certificates are valid: window is [MIN, u1 - 1].
+        let first_ptr = view.text(u1 - 10).lines.as_ptr();
+        assert_eq!(view.text(u1 - 1).lines.as_ptr(), first_ptr);
+        assert!(view.text(u1 - 1).to_string().contains("not yet valid"));
+        // Populate row cache for diagnostics at a narrow width where line length matters.
+        let rows_ptr = {
+            let text = view.text(u1 - 1);
+            view.cached_row_starts(&text, 32).as_ptr()
+        };
+        {
+            let text = view.text(u1 - 5);
+            assert_eq!(view.cached_row_starts(&text, 32).as_ptr(), rows_ptr);
+        }
+
+        // Crossing u1 (leaf valid, root not yet valid): invalidates text and rows.
+        let after_u1 = view.text(u1).to_string();
+        assert!(after_u1.contains("within validity period"));
+        assert!(after_u1.contains("not yet valid"));
+        assert!(view.cache.rows.borrow().is_none());
+        let ptr_u1 = view.text(u1).lines.as_ptr();
+        assert_eq!(view.text(u2 - 1).lines.as_ptr(), ptr_u1);
+
+        // Crossing u2 (both valid): invalidates again.
+        let after_u2 = view.text(u2).to_string();
+        assert!(!after_u2.contains("not yet valid"));
+        assert!(!after_u2.contains("expired"));
+        let ptr_u2 = view.text(u2).lines.as_ptr();
+        assert_eq!(view.text(u3).lines.as_ptr(), ptr_u2);
+
+        // Crossing u3 + 1 (leaf expired, root valid) and stepping back to u3.
+        assert!(view.text(u3 + 1).to_string().contains("expired"));
+        let ptr_u3_after = view.text(u3 + 1).lines.as_ptr();
+        assert_eq!(view.text(u4).lines.as_ptr(), ptr_u3_after);
+        assert!(!view.text(u3).to_string().contains("expired"));
+
+        // Crossing u4 + 1 (both expired): window extends to i64::MAX.
+        let ptr_u4_after = view.text(u4 + 1).lines.as_ptr();
+        assert_eq!(view.text(i64::MAX).lines.as_ptr(), ptr_u4_after);
+
+        // An invalid interval (not_before > not_after) does not constrain the window.
+        let mut invalid = EntryDetails::new(&data, Path::new(""));
+        if let View::Chain(chain) = &mut invalid.view {
+            for info in chain.metadata.iter_mut().flatten() {
+                info.not_before = t4;
+                info.not_after = t1;
+            }
+        }
+        invalid.handle_key(KeyCode::Char('d'));
+        let invalid_ptr = invalid.text(0).lines.as_ptr();
+        assert!(invalid.text(0).to_string().contains("invalid interval"));
+        assert_eq!(invalid.text(i64::MIN).lines.as_ptr(), invalid_ptr);
+        assert_eq!(invalid.text(i64::MAX).lines.as_ptr(), invalid_ptr);
     }
 
     #[test]

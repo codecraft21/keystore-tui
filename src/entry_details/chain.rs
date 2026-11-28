@@ -112,6 +112,29 @@ impl ChainView {
         Text::from(lines)
     }
 
+    /// The inclusive time window containing `now` during which no certificate
+    /// in the chain crosses a validity boundary (`not_before` or `not_after`).
+    pub(super) fn diagnostics_window(&self, now: i64) -> std::ops::RangeInclusive<i64> {
+        let mut from = i64::MIN;
+        let mut until = i64::MAX;
+        for info in self.metadata.iter().flatten() {
+            let start = info.not_before.to_unix();
+            let end = info.not_after.to_unix();
+            if start > end {
+                continue;
+            }
+            if now < start {
+                until = until.min(start - 1);
+            } else if now > end {
+                from = from.max(end + 1);
+            } else {
+                from = from.max(start);
+                until = until.min(end);
+            }
+        }
+        from..=until
+    }
+
     /// The hierarchy, root first, indented by depth.
     pub(super) fn hierarchy_rows(&self) -> Vec<Row<'_>> {
         (0..self.labels.len())
