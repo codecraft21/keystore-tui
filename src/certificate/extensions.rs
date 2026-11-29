@@ -146,7 +146,26 @@ pub(super) fn fields(encoding: &[u8]) -> CryptoResult<(ObjectIdentifier, bool, &
     Ok((oid, critical, value))
 }
 
-pub(crate) const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Append uppercase hex for `bytes` to `out`, optionally separated by `separator`.
+pub(crate) fn push_hex_bytes(out: &mut String, bytes: &[u8], separator: Option<char>) {
+    let extra = if separator.is_some() {
+        bytes.len().saturating_mul(3).saturating_sub(1)
+    } else {
+        bytes.len().saturating_mul(2)
+    };
+    out.reserve(extra);
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index > 0
+            && let Some(sep) = separator
+        {
+            out.push(sep);
+        }
+        out.push(HEX_UPPER[(byte >> 4) as usize] as char);
+        out.push(HEX_UPPER[(byte & 0x0f) as usize] as char);
+    }
+}
 
 /// Append colon-separated uppercase hex to `out`, or `"(empty)"` when empty.
 pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
@@ -154,14 +173,7 @@ pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
         out.push_str("(empty)");
         return;
     }
-    out.reserve(bytes.len().saturating_mul(3).saturating_sub(1));
-    for (index, &byte) in bytes.iter().enumerate() {
-        if index > 0 {
-            out.push(':');
-        }
-        out.push(HEX_UPPER[(byte >> 4) as usize] as char);
-        out.push(HEX_UPPER[(byte & 0x0f) as usize] as char);
-    }
+    push_hex_bytes(out, bytes, Some(':'));
 }
 
 /// Colon-separated uppercase hex, as used for fingerprints.
@@ -185,15 +197,10 @@ fn invalid() -> CryptoError {
     CryptoError::StrError("invalid extension value")
 }
 
-/// Append `text` with control characters Unicode-escaped so certificate strings
-/// cannot move the cursor or restyle the terminal.
-pub(crate) fn push_printable(out: &mut String, text: &str) {
-    if !text.chars().any(char::is_control) {
-        out.push_str(text);
-        return;
-    }
+fn push_printable_from(out: &mut String, text: &str, first_control: usize) {
     out.reserve(text.len());
-    for ch in text.chars() {
+    out.push_str(&text[..first_control]);
+    for ch in text[first_control..].chars() {
         if ch.is_control() {
             out.extend(ch.escape_unicode());
         } else {
@@ -202,13 +209,23 @@ pub(crate) fn push_printable(out: &mut String, text: &str) {
     }
 }
 
+/// Append `text` with control characters Unicode-escaped so certificate strings
+/// cannot move the cursor or restyle the terminal.
+pub(crate) fn push_printable(out: &mut String, text: &str) {
+    let Some(first_control) = text.find(char::is_control) else {
+        out.push_str(text);
+        return;
+    };
+    push_printable_from(out, text, first_control);
+}
+
 /// Certificate strings could otherwise move the cursor or restyle the terminal.
 pub(crate) fn printable(text: &str) -> String {
-    if !text.chars().any(char::is_control) {
+    let Some(first_control) = text.find(char::is_control) else {
         return text.to_owned();
-    }
+    };
     let mut out = String::with_capacity(text.len());
-    push_printable(&mut out, text);
+    push_printable_from(&mut out, text, first_control);
     out
 }
 

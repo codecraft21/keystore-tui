@@ -4,10 +4,48 @@ pub mod extensions;
 pub mod security;
 pub mod signature;
 
+use std::fmt::{self, Write as _};
+
 use crown::{
     asn1::{Asn1Time, Reader, der::Class, oid},
     x509::name::Name,
 };
+
+/// Fixed-capacity UTF-8 buffer for short pre-formatted display fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InlineText<const N: usize> {
+    buf: [u8; N],
+    len: u8,
+}
+
+impl<const N: usize> InlineText<N> {
+    fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        (self.len > 0).then(|| {
+            std::str::from_utf8(&self.buf[..usize::from(self.len)])
+                .expect("InlineText only stores valid UTF-8")
+        })
+    }
+}
+
+impl<const N: usize> fmt::Write for InlineText<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let len = usize::from(self.len);
+        let end = len.saturating_add(s.len());
+        if end > N || end > usize::from(u8::MAX) {
+            return Err(fmt::Error);
+        }
+        self.buf[len..end].copy_from_slice(s.as_bytes());
+        self.len = end as u8;
+        Ok(())
+    }
+}
 
 /// The subject, public key and expiry of an X.509 certificate or certificate
 /// request, for display only.
@@ -22,11 +60,13 @@ pub struct Summary {
     not_after: Option<Asn1Time>,
     /// Weak key or signature choices, in that order; empty when none are found.
     pub weaknesses: Vec<security::Weakness>,
-    key_size_text: Option<String>,
-    expiry_text: Option<String>,
+    key_size_text: InlineText<15>,
+    expiry_text: InlineText<15>,
 }
 
 impl Summary {
+    /// Creates a display summary, pre-formatting the key size and expiry text
+    /// so entry-list rendering can borrow them without allocating per frame.
     pub fn new(
         subject: String,
         algorithm: String,
@@ -34,9 +74,18 @@ impl Summary {
         not_after: Option<Asn1Time>,
         weaknesses: Vec<security::Weakness>,
     ) -> Self {
-        let key_size_text = key_size.map(|bits| format!("{bits} bits"));
-        let expiry_text =
-            not_after.map(|time| format!("{:04}-{:02}-{:02}", time.year, time.month, time.day));
+        let mut key_size_text = InlineText::new();
+        if let Some(bits) = key_size {
+            let _ = write!(key_size_text, "{bits} bits");
+        }
+        let mut expiry_text = InlineText::new();
+        if let Some(time) = not_after {
+            let _ = write!(
+                expiry_text,
+                "{:04}-{:02}-{:02}",
+                time.year, time.month, time.day
+            );
+        }
         Self {
             subject,
             algorithm,
@@ -61,12 +110,12 @@ impl Summary {
 
     /// The key size, or "-" when it is unknown.
     pub fn key_size_text(&self) -> &str {
-        self.key_size_text.as_deref().unwrap_or("-")
+        self.key_size_text.as_str().unwrap_or("-")
     }
 
     /// The expiry date, or "-" when there is none.
     pub fn expiry_text(&self) -> &str {
-        self.expiry_text.as_deref().unwrap_or("-")
+        self.expiry_text.as_str().unwrap_or("-")
     }
 
     pub fn is_expired(&self, now: i64) -> bool {
@@ -254,43 +303,53 @@ mod tests {
             ]
             .concat(),
         );
-        for (algorithm, key, name, size) in [
+        for (algorithm, key, name, size, expected_size_text) in [
             (
                 algorithm(oid::OID_RSA_ENCRYPTION, Some(&der::null())),
                 rsa_key.as_slice(),
                 "RSA",
                 Some(2048),
+                "2048 bits",
             ),
             (
                 algorithm(oid::OID_EC_PUBLIC_KEY, Some(&curve)),
                 &[4][..],
                 "EC",
                 Some(384),
+                "384 bits",
             ),
             (
                 algorithm(oid::OID_DSA, Some(&dsa_parameters)),
                 &[2, 1, 1][..],
                 "DSA",
                 Some(1023),
+                "1023 bits",
             ),
             (
                 algorithm(oid::OID_ED25519, None),
                 &[0; 32][..],
                 "Ed25519",
                 Some(255),
+                "255 bits",
             ),
             (
                 algorithm(OID_ML_DSA_65, None),
                 &[0; 4][..],
                 "ML-DSA-65",
                 None,
+                "-",
             ),
-            (algorithm(&[1, 2, 3, 4], None), &[0][..], "1.2.3.4", None),
+            (
+                algorithm(&[1, 2, 3, 4], None),
+                &[0][..],
+                "1.2.3.4",
+                None,
+                "-",
+            ),
         ] {
             let summary = summarize(&certificate(algorithm, key, &expiry)).unwrap();
             assert_eq!(summary.algorithm, name);
             assert_eq!(summary.key_size(), size, "{name}");
-            let expected_size_text = size.map_or_else(|| "-".into(), |bits| format!("{bits} bits"));
             assert_eq!(summary.key_size_text(), expected_size_text, "{name}");
             assert_eq!(summary.expiry_text(), "2051-02-03");
         }
@@ -411,5 +470,15 @@ mod tests {
             name_text(&evil),
             "CN=good\\u{a}Issuer: CN=Trusted\\u{d}\\u{1b}[31m"
         );
+    }
+
+    #[test]
+    fn inline_text_stores_short_strings_and_rejects_overflow() {
+        let mut text = InlineText::<4>::new();
+        assert_eq!(text.as_str(), None);
+        assert!(write!(text, "1234").is_ok());
+        assert_eq!(text.as_str(), Some("1234"));
+        assert!(write!(text, "5").is_err());
+        assert_eq!(text.as_str(), Some("1234"));
     }
 }

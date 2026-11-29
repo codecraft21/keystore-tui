@@ -229,6 +229,8 @@ const MAX_DECIMAL_DIGITS: usize = MAX_DECIMAL_BYTES * 3;
 pub(crate) const MAX_CHAIN_DEPTH: usize = 32;
 
 /// INTEGER content is signed two's complement and is not limited to machine integers.
+/// An empty `bytes` slice produces `"0x"` in hex mode (preserved deliberately for
+/// degenerate encodings) and `"0"` in decimal mode.
 pub(crate) fn serial_text(bytes: &[u8], hex: bool) -> String {
     let negative = bytes.first().is_some_and(|byte| byte & 0x80 != 0);
     let owned;
@@ -257,10 +259,7 @@ pub(crate) fn serial_text(bytes: &[u8], hex: bool) -> String {
             out.push('-');
         }
         out.push_str("0x");
-        for &byte in magnitude {
-            out.push(extensions::HEX_UPPER[(byte >> 4) as usize] as char);
-            out.push(extensions::HEX_UPPER[(byte & 0x0f) as usize] as char);
-        }
+        extensions::push_hex_bytes(&mut out, magnitude, None);
         return out;
     }
     let mut digits = [0u16; MAX_DECIMAL_DIGITS]; // Little-endian decimal digits.

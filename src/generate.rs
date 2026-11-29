@@ -225,6 +225,10 @@ fn small_primes() -> &'static [u64] {
 
 /// Miller-Rabin probabilistic primality test (FIPS 186-4 C.3.1), aborting
 /// immediately if `rng` fails.
+///
+/// Expects `n != 3`: for `n = 3`, the witness range `[2, n - 2]` is empty
+/// (`n - 3 == 0`). Even numbers and `n < 3` return `Ok(false)`; callers only
+/// pass multi-byte odd candidates (`n >= 5`).
 fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl TryRng) -> Result<bool, String> {
     if n.lt(&Bn::from_u64(3)) || n.is_even() {
         return Ok(false);
@@ -904,6 +908,10 @@ mod tests {
                     self.candidate_draws += 1;
                     out.copy_from_slice(&bytes);
                 } else {
+                    // `generate_prime(64, ...)` draws 8-byte candidates, whereas
+                    // `is_probable_prime` draws `n.byte_len() + 8` (16-byte)
+                    // Miller-Rabin witnesses, so `out.len() == 8` counts only
+                    // candidate draws.
                     if out.len() == 8 {
                         self.candidate_draws += 1;
                     }

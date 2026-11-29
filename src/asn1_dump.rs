@@ -6,7 +6,6 @@
 //! A request's challenge password is a secret shared with the CA, so its value
 //! is never shown; neither are a request's undecodable bytes, which could hold
 //! it.
-use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 
 use crown::asn1::{
@@ -144,34 +143,42 @@ fn oid_name(oid: &ObjectIdentifier) -> Option<&'static str> {
     known_signature_name(oid)
 }
 
-fn tag_name(tag: Tag) -> Cow<'static, str> {
-    match tag.class {
-        Class::Universal => match tag.number {
-            1 => Cow::Borrowed("BOOLEAN"),
-            2 => Cow::Borrowed("INTEGER"),
-            3 => Cow::Borrowed("BIT STRING"),
-            4 => Cow::Borrowed("OCTET STRING"),
-            5 => Cow::Borrowed("NULL"),
-            6 => Cow::Borrowed("OBJECT IDENTIFIER"),
-            10 => Cow::Borrowed("ENUMERATED"),
-            12 => Cow::Borrowed("UTF8String"),
-            16 => Cow::Borrowed("SEQUENCE"),
-            17 => Cow::Borrowed("SET"),
-            18 => Cow::Borrowed("NumericString"),
-            19 => Cow::Borrowed("PrintableString"),
-            20 => Cow::Borrowed("TeletexString"),
-            22 => Cow::Borrowed("IA5String"),
-            23 => Cow::Borrowed("UTCTime"),
-            24 => Cow::Borrowed("GeneralizedTime"),
-            26 => Cow::Borrowed("VisibleString"),
-            28 => Cow::Borrowed("UniversalString"),
-            30 => Cow::Borrowed("BMPString"),
-            number => Cow::Owned(format!("[UNIVERSAL {number}]")),
-        },
-        Class::ContextSpecific => Cow::Owned(format!("[{}]", tag.number)),
-        Class::Application => Cow::Owned(format!("[APPLICATION {}]", tag.number)),
-        Class::Private => Cow::Owned(format!("[PRIVATE {}]", tag.number)),
+struct TagName(Tag);
+
+impl fmt::Display for TagName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.class {
+            Class::Universal => match self.0.number {
+                1 => f.write_str("BOOLEAN"),
+                2 => f.write_str("INTEGER"),
+                3 => f.write_str("BIT STRING"),
+                4 => f.write_str("OCTET STRING"),
+                5 => f.write_str("NULL"),
+                6 => f.write_str("OBJECT IDENTIFIER"),
+                10 => f.write_str("ENUMERATED"),
+                12 => f.write_str("UTF8String"),
+                16 => f.write_str("SEQUENCE"),
+                17 => f.write_str("SET"),
+                18 => f.write_str("NumericString"),
+                19 => f.write_str("PrintableString"),
+                20 => f.write_str("TeletexString"),
+                22 => f.write_str("IA5String"),
+                23 => f.write_str("UTCTime"),
+                24 => f.write_str("GeneralizedTime"),
+                26 => f.write_str("VisibleString"),
+                28 => f.write_str("UniversalString"),
+                30 => f.write_str("BMPString"),
+                number => write!(f, "[UNIVERSAL {number}]"),
+            },
+            Class::ContextSpecific => write!(f, "[{}]", self.0.number),
+            Class::Application => write!(f, "[APPLICATION {}]", self.0.number),
+            Class::Private => write!(f, "[PRIVATE {}]", self.0.number),
+        }
     }
+}
+
+fn tag_name(tag: Tag) -> TagName {
+    TagName(tag)
 }
 
 /// Whether `content` is exactly one well-formed element of a type that wraps
@@ -303,7 +310,7 @@ impl<'a> Dumper<'a> {
     }
 
     fn line(&mut self, offset: Option<usize>, depth: usize, args: fmt::Arguments<'_>) {
-        self.write_line(offset, depth, 32, |line| {
+        self.write_line(offset, depth, 64, |line| {
             let _ = line.write_fmt(args);
         });
     }
@@ -471,9 +478,8 @@ impl<'a> Dumper<'a> {
             },
             12 | 19 | 20 | 22 | 26 | 30 => match der::decode_string(tag, content) {
                 Ok(text) => {
-                    self.write_line(Some(offset), depth, name.len() + 3 + text.len(), |line| {
-                        line.push_str(&name);
-                        line.push_str(" \"");
+                    self.write_line(Some(offset), depth, 16 + 3 + text.len(), |line| {
+                        let _ = write!(line, "{name} \"");
                         push_printable(line, &text);
                         line.push('"');
                     });
@@ -703,6 +709,11 @@ mod tests {
             (&[0x12, 0x03, b'1', b'2', b'3'], "NumericString \"123\""),
             (&[0x12, 0x01, 0x00], "NumericString 00"),
             (&[0x14, 0x02, b'h', b'i'], "TeletexString \"hi\""),
+            (b"\x16\x03abc", "IA5String \"abc\""),
+            (
+                b"\x18\x0f20500101000000Z",
+                "GeneralizedTime 2050-01-01 00:00:00 UTC (\"20500101000000Z\")",
+            ),
             (&[0x1a, 0x01, b'v'], "VisibleString \"v\""),
             (&[0x1e, 0x02, 0x00, b'A'], "BMPString \"A\""),
             (&[0x1c, 0x04, 0, 0, 0, b'A'], "UniversalString 00:00:00:41"),
@@ -789,10 +800,25 @@ mod tests {
             None
         );
 
-        assert!(matches!(tag_name(der::SEQUENCE), Cow::Borrowed("SEQUENCE")));
-        assert!(matches!(
-            tag_name(Tag::context(3)),
-            Cow::Owned(ref s) if s == "[3]"
-        ));
+        assert_eq!(tag_name(der::SEQUENCE).to_string(), "SEQUENCE");
+        assert_eq!(tag_name(Tag::context(3)).to_string(), "[3]");
+        assert_eq!(
+            tag_name(Tag {
+                class: Class::Application,
+                constructed: false,
+                number: 1,
+            })
+            .to_string(),
+            "[APPLICATION 1]"
+        );
+        assert_eq!(
+            tag_name(Tag {
+                class: Class::Private,
+                constructed: false,
+                number: 2,
+            })
+            .to_string(),
+            "[PRIVATE 2]"
+        );
     }
 }

@@ -134,6 +134,11 @@ impl Store {
         let mut sequence = reader
             .read_sequence()
             .map_err(|_| VerifyError::Invalid("invalid PKCS12 content"))?;
+        enum SafeContent<'a> {
+            Borrowed(&'a [u8]),
+            Owned(Zeroizing<Vec<u8>>),
+        }
+
         let mut bags = Vec::new();
         let mut safes = Vec::new();
         let mut incomplete = false;
@@ -145,10 +150,6 @@ impl Store {
                     break;
                 }
             };
-            enum SafeContent<'a> {
-                Borrowed(&'a [u8]),
-                Owned(Zeroizing<Vec<u8>>),
-            }
 
             let encrypted = info.content_type.matches(oid::OID_PKCS7_ENCRYPTED_DATA);
             let (content, safe_iterations) = if info.content_type.matches(oid::OID_PKCS7_DATA) {
