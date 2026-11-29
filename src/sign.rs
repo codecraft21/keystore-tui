@@ -140,33 +140,27 @@ impl App {
                 .private_key(index)
                 .map_err(|error| format!("Nothing signed: the key '{}' {error}.", entry.alias))
                 .and_then(|_| {
-                    let readable = entry
+                    let leaf = entry
                         .certificates()
                         .first()
-                        .is_some_and(|leaf| crown::x509::cert::Certificate::parse(leaf).is_ok());
-                    if readable {
-                        Ok(())
-                    } else {
-                        Err("Nothing signed: the key's certificate cannot be read.".into())
-                    }
+                        .filter(|leaf| crown::x509::cert::Certificate::parse(leaf).is_ok())
+                        .ok_or_else(|| {
+                            "Nothing signed: the key's certificate cannot be read.".to_string()
+                        })?;
+                    Ok(signing::ca_warning(leaf))
                 })
         };
         match usable {
-            Ok(()) => self.sign_menu = Some(index),
+            Ok(warning) => self.sign_menu = Some((index, warning)),
             Err(error) => self.message = Some((error, true)),
         }
-    }
-
-    /// Why what the private key at `index` signs may be rejected.
-    pub(crate) fn sign_warning(&self, index: usize) -> Option<&'static str> {
-        signing::ca_warning(self.entries[index].certificates().first()?)
     }
 
     /// `r` chooses a certificate request to sign, `g` fills in the form of a
     /// new key pair to sign, `l` that of a revocation list, and `Esc` signs
     /// nothing.
     pub(crate) fn handle_sign_menu(&mut self, key: KeyEvent) {
-        let Some(index) = self.sign_menu else {
+        let Some((index, _)) = self.sign_menu else {
             return;
         };
         match key.code {
