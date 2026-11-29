@@ -637,7 +637,7 @@ impl EntryDetails {
             );
             return;
         }
-        let [header, content, path_area, _footer_area] = {
+        let [header, content, path_area, _] = {
             let footer = self.footer(shortcuts, area.width);
             let footer_height = u16::try_from(footer.line_count(area.width))
                 .unwrap_or(u16::MAX)

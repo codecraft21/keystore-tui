@@ -876,20 +876,22 @@ impl App {
                     let is_selected = selected == Some(position);
                     let [algorithm, key_size, expiry, crypto] = match &entry.certificate {
                         Some(summary) => {
-                            let expiry = Cell::from(summary.expiry_text());
+                            let expiry_cell = Cell::from(summary.expiry_text());
                             [
                                 Cell::from(summary.algorithm.as_str()),
                                 Cell::from(summary.key_size_text()),
                                 match (entry_list::expiry_status(summary, now), is_selected) {
-                                    (ExpiryStatus::Expired, true) => expiry
+                                    (ExpiryStatus::Expired, true) => expiry_cell
                                         .fg(Color::Rgb(255, 255, 255))
                                         .bg(Color::Rgb(128, 0, 0)),
-                                    (ExpiryStatus::Expired, false) => expiry.fg(Color::Red),
-                                    (ExpiryStatus::ExpiringSoon, true) => {
-                                        expiry.fg(Color::Rgb(0, 0, 0)).bg(Color::Rgb(255, 175, 0))
+                                    (ExpiryStatus::Expired, false) => expiry_cell.fg(Color::Red),
+                                    (ExpiryStatus::ExpiringSoon, true) => expiry_cell
+                                        .fg(Color::Rgb(0, 0, 0))
+                                        .bg(Color::Rgb(255, 175, 0)),
+                                    (ExpiryStatus::ExpiringSoon, false) => {
+                                        expiry_cell.fg(Color::Yellow)
                                     }
-                                    (ExpiryStatus::ExpiringSoon, false) => expiry.fg(Color::Yellow),
-                                    (ExpiryStatus::Valid, _) => expiry,
+                                    (ExpiryStatus::Valid, _) => expiry_cell,
                                 },
                                 match (summary.weaknesses.is_empty(), is_selected) {
                                     (true, _) => Cell::from(""),

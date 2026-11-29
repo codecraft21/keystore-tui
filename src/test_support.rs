@@ -36,6 +36,7 @@ pub fn fixture_summary() -> Summary {
     fixture_summary_with_expiry(Asn1Time::new(2036, 10, 9, 19, 48, 29, true).unwrap())
 }
 
+/// Builds the fixture certificate summary with a caller-supplied expiry date.
 pub fn fixture_summary_with_expiry(not_after: Asn1Time) -> Summary {
     Summary::new(
         "CN=JKS TUI test fixture".into(),

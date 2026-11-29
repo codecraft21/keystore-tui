@@ -33,6 +33,19 @@ pub(super) fn decrypt_safe(
     )
 }
 
+fn collect_constructed_octets(
+    content: &[u8],
+    next_depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), CryptoError> {
+    let mut segments = Reader::new(content);
+    while !segments.is_empty() {
+        let (segment_tag, segment) = segments.read_tlv()?;
+        collect_octets_into(segment_tag, segment, next_depth, out)?;
+    }
+    Ok(())
+}
+
 fn collect_octets_into(
     tag: der::Tag,
     content: &[u8],
@@ -49,12 +62,7 @@ fn collect_octets_into(
         out.extend_from_slice(content);
         return Ok(());
     }
-    let mut segments = Reader::new(content);
-    while !segments.is_empty() {
-        let (segment_tag, segment) = segments.read_tlv()?;
-        collect_octets_into(segment_tag, segment, depth + 1, out)?;
-    }
-    Ok(())
+    collect_constructed_octets(content, depth + 1, out)
 }
 
 /// Reads an OCTET STRING, borrowing the DER primitive slice without copying
@@ -69,8 +77,10 @@ pub(super) fn read_octet_string_cow<'a>(
     if !tag.constructed {
         return Ok(Cow::Borrowed(content));
     }
-    let mut out = Vec::new();
-    collect_octets_into(tag, content, 0, &mut out)?;
+    // Constructed segments plus their TLV headers cannot exceed `content.len()`,
+    // so preallocating avoids reallocating buffers that may hold plaintext.
+    let mut out = Vec::with_capacity(content.len());
+    collect_constructed_octets(content, 1, &mut out)?;
     Ok(Cow::Owned(out))
 }
 
@@ -88,12 +98,8 @@ pub(super) fn read_encrypted_content<'a>(
     if !tag.constructed {
         return Ok(Cow::Borrowed(content));
     }
-    let mut segments = Reader::new(content);
-    let mut out = Vec::new();
-    while !segments.is_empty() {
-        let (segment_tag, segment) = segments.read_tlv().map_err(unreadable)?;
-        collect_octets_into(segment_tag, segment, 0, &mut out).map_err(unreadable)?;
-    }
+    let mut out = Vec::with_capacity(content.len());
+    collect_constructed_octets(content, 0, &mut out).map_err(unreadable)?;
     Ok(Cow::Owned(out))
 }
 

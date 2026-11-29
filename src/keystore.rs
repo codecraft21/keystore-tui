@@ -115,10 +115,10 @@ impl KeystoreEntry {
 }
 
 /// A structurally valid keystore whose integrity digest has not been checked.
-/// Parse once, then call `verify` for each password attempt. Entries are only
-/// reachable through a successful `verify`.
-pub struct Keystore {
-    data: Vec<u8>,
+/// Parse once, then call `open` or `verify` for each password attempt. Entries
+/// are only reachable through a successful verification.
+pub struct Keystore<B = Vec<u8>> {
+    data: B,
     body_len: usize,
     entries: Vec<KeystoreEntry>,
     /// Where each of `entries` is stored in `data`, in the same order.
@@ -127,13 +127,7 @@ pub struct Keystore {
 
 /// A structurally valid keystore borrowing its source bytes, whose integrity
 /// digest has not been checked.
-pub struct BorrowedKeystore<'a> {
-    data: &'a [u8],
-    body_len: usize,
-    entries: Vec<KeystoreEntry>,
-    /// Where each of `entries` is stored in `data`, in the same order.
-    spans: Vec<Range<usize>>,
-}
+pub type BorrowedKeystore<'a> = Keystore<&'a [u8]>;
 
 struct Parsed {
     body_len: usize,
@@ -510,40 +504,23 @@ fn build_writable(data: &[u8], spans: &[Range<usize>]) -> Writable {
     }
 }
 
-impl Keystore {
+impl<B: AsRef<[u8]>> Keystore<B> {
     /// Returns the entries, and what is needed to write them back, if the
     /// password matches the integrity digest, or the keystore back for
     /// another attempt if it does not.
     pub fn open(self, password: &str) -> Result<(Vec<KeystoreEntry>, Writable), Self> {
-        if !verify_digest(&self.data, self.body_len, password) {
+        let data = self.data.as_ref();
+        if !verify_digest(data, self.body_len, password) {
             return Err(self);
         }
-        let writable = build_writable(&self.data, &self.spans);
-        Ok((self.entries, writable))
-    }
-
-    #[cfg(test)]
-    pub fn verify(self, password: &str) -> Result<Vec<KeystoreEntry>, Self> {
-        self.open(password).map(|(entries, _)| entries)
-    }
-}
-
-impl BorrowedKeystore<'_> {
-    /// Returns the entries, and what is needed to write them back, if the
-    /// password matches the integrity digest, or the keystore back for
-    /// another attempt if it does not.
-    pub fn open(self, password: &str) -> Result<(Vec<KeystoreEntry>, Writable), Self> {
-        if !verify_digest(self.data, self.body_len, password) {
-            return Err(self);
-        }
-        let writable = build_writable(self.data, &self.spans);
+        let writable = build_writable(data, &self.spans);
         Ok((self.entries, writable))
     }
 
     /// Returns the entries if the password matches the integrity digest,
     /// without copying entry bytes for writing.
     pub fn verify(self, password: &str) -> Result<Vec<KeystoreEntry>, Self> {
-        if !verify_digest(self.data, self.body_len, password) {
+        if !verify_digest(self.data.as_ref(), self.body_len, password) {
             return Err(self);
         }
         Ok(self.entries)

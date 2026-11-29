@@ -957,7 +957,7 @@ fn trusted_cert_with_local_key_id_and_named_chain_certs_have_clean_ownership() {
 }
 
 #[test]
-fn octet_string_and_encrypted_content_borrow_der_and_support_ber() {
+fn read_octet_string_cow_borrows_primitive_and_concatenates_ber() {
     use std::borrow::Cow;
 
     let payload = b"hello pkcs12 world";
@@ -978,9 +978,12 @@ fn octet_string_and_encrypted_content_borrow_der_and_support_ber() {
     let mut reader = Reader::new(&ber_definite);
     let owned = read_octet_string_cow(&mut reader).unwrap();
     assert!(matches!(owned, Cow::Owned(ref bytes) if bytes == payload));
+}
 
-    // Non-OCTET-STRING and excessive BER nesting depth are rejected.
+#[test]
+fn read_octet_string_cow_rejects_wrong_tag_and_excessive_nesting() {
     assert!(read_octet_string_cow(&mut Reader::new(&der::integer(&[1]))).is_err());
+
     let mut deep = der::octet_string(b"x");
     for _ in 0..=65 {
         let mut wrapped = vec![0x24, 0x80];
@@ -989,14 +992,21 @@ fn octet_string_and_encrypted_content_borrow_der_and_support_ber() {
         deep = wrapped;
     }
     assert!(read_octet_string_cow(&mut Reader::new(&deep)).is_err());
+}
 
-    // DER primitive [0] IMPLICIT OCTET STRING is borrowed without copying.
+#[test]
+fn read_encrypted_content_borrows_primitive_implicit_octet_string() {
+    use std::borrow::Cow;
+
+    let payload = b"hello pkcs12 world";
     let der_implicit = der::implicit(0, false, payload);
     let mut reader = Reader::new(&der_implicit);
     let ct = read_encrypted_content(&mut reader).ok().unwrap();
     assert!(matches!(ct, Cow::Borrowed(bytes) if bytes == payload));
+}
 
-    // Unencrypted PKCS7_DATA safe encoded as BER constructed OCTET STRING still reads.
+#[test]
+fn unencrypted_ber_constructed_pkcs7_data_safe_reads_entries() {
     let safe_contents = encode_safe_contents(&[secret_bag()]);
     let (first, second) = safe_contents.split_at(safe_contents.len() / 2);
     let mut ber_safe = vec![0x24, 0x80];
@@ -1021,8 +1031,10 @@ fn octet_string_and_encrypted_content_borrow_der_and_support_ber() {
     assert!(!verified.incomplete);
     assert_eq!(verified.entries.len(), 1);
     assert_eq!(verified.entries[0].alias, "secret");
+}
 
-    // secret_info borrows DER and also handles BER constructed OCTET STRING.
+#[test]
+fn secret_info_reads_both_der_and_ber_constructed_octet_strings() {
     let kind = ObjectIdentifier::new(oid::OID_PKCS12_SHROUDED_KEY_BAG).unwrap();
     let aes = pbes2(Pbes2Cipher::Aes256Cbc { iv: vec![3; 16] });
     let raw_der = EncryptedPrivateKeyInfo {

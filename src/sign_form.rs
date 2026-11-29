@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Clear, Padding, Paragraph, Wrap},
 };
 
 use crate::{
@@ -29,6 +29,16 @@ const HEIGHT: u16 = 16;
 const ROWS: usize = 7;
 /// Where the values start in a row.
 const VALUE_COLUMN: usize = 22;
+const DAYS_LABEL: &str = " Valid for (days)     ";
+const SERIAL_LABEL: &str = " Serial number (hex)  ";
+const SAVE_WITH_CHAIN: &str = " Save                 < Certificate and the signer's chain >";
+const SAVE_ONLY: &str = " Save                 < Certificate only >";
+const _: () = {
+    assert!(DAYS_LABEL.len() == VALUE_COLUMN);
+    assert!(SERIAL_LABEL.len() == VALUE_COLUMN);
+    assert!(SAVE_WITH_CHAIN.as_bytes()[VALUE_COLUMN] == b'<');
+    assert!(SAVE_ONLY.as_bytes()[VALUE_COLUMN] == b'<');
+};
 /// Spaces for padding the selected row to the inner width without allocating.
 const PADDING: &str = match std::str::from_utf8(&[b' '; (WIDTH - 2) as usize]) {
     Ok(spaces) => spaces,
@@ -270,7 +280,7 @@ impl SignForm {
                         let room = width - VALUE_COLUMN - cursor.len();
                         let shown = crate::path_input::tail_fit(&self.days, room);
                         Line::from(vec![
-                            Span::raw(" Valid for (days)     "),
+                            Span::raw(DAYS_LABEL),
                             Span::raw(shown),
                             Span::raw(cursor),
                         ])
@@ -280,24 +290,26 @@ impl SignForm {
                         let room = width - VALUE_COLUMN - cursor.len();
                         let shown = crate::path_input::tail_fit(&self.serial, room);
                         Line::from(vec![
-                            Span::raw(" Serial number (hex)  "),
+                            Span::raw(SERIAL_LABEL),
                             Span::raw(shown),
                             Span::raw(cursor),
                         ])
                     }
                     SAVE => Line::from(crate::path_input::head_fit(
                         if self.with_chain {
-                            " Save                 < Certificate and the signer's chain >"
+                            SAVE_WITH_CHAIN
                         } else {
-                            " Save                 < Certificate only >"
+                            SAVE_ONLY
                         },
                         width,
                     )),
                     _ => {
                         let item = &self.extensions[row - FIELDS];
                         let prefix = if item.copied { " [x] " } else { " [ ] " };
-                        let label =
-                            crate::path_input::head_fit(&item.label, width.saturating_sub(5));
+                        let label = crate::path_input::head_fit(
+                            &item.label,
+                            width.saturating_sub(prefix.len()),
+                        );
                         Line::from(vec![Span::raw(prefix), Span::raw(label)])
                     }
                 };
@@ -314,16 +326,14 @@ impl SignForm {
             .collect();
         frame.render_widget(Paragraph::new(rows), fields);
         frame.render_widget(
-            Paragraph::new(Line::from(vec![Span::raw(" "), Span::raw(self.hint())])),
+            Paragraph::new(self.hint()).block(Block::new().padding(Padding::left(1))),
             hint,
         );
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(" "),
-                Span::raw(self.error.as_deref().unwrap_or_default()),
-            ]))
-            .style(Style::default().fg(Color::Red))
-            .wrap(Wrap { trim: false }),
+            Paragraph::new(self.error.as_deref().unwrap_or_default())
+                .block(Block::new().padding(Padding::left(1)))
+                .style(Style::default().fg(Color::Red))
+                .wrap(Wrap { trim: false }),
             error,
         );
     }
