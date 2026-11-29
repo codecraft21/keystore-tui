@@ -614,3 +614,32 @@ fn a_key_unlocked_but_not_copyable_stops_the_copy_there() {
     );
     assert_eq!(app.entries.len(), 1);
 }
+
+#[test]
+fn conversion_write_failure_after_unlock_returns_to_save_as_with_typed_path() {
+    let directory = TestDirectory::new();
+    let (mut app, _path, _key) = keystore_with_keys(&directory, "store.jks");
+    let opened_path = app.keystore_path.clone();
+
+    press(&mut app, KeyCode::Char('W'));
+    type_alias(&mut app, "converted.p12");
+    assert!(screen(&mut app, 200, 24).contains("Password of key 'own': _"));
+    assert!(app.key_unlock().is_some() && app.save_as().is_none());
+
+    // Destination appears while unlocking keys, so the write fails after unlock.
+    let destination = directory.path().join("converted.p12");
+    fs::write(&destination, b"existing").unwrap();
+
+    type_password(&mut app, "keypassx");
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Enter);
+
+    assert!(app.key_unlock().is_none());
+    assert_eq!(
+        app.save_as().map(|prompt| &*prompt.path),
+        Some("converted.p12")
+    );
+    assert!(red_text(&mut app).contains("already exists"));
+    assert_eq!(app.keystore_path, opened_path);
+    assert_eq!(fs::read(&destination).unwrap(), b"existing");
+}
