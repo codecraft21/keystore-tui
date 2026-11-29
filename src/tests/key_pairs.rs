@@ -48,15 +48,15 @@ fn importing_a_key_pair_adds_a_private_key_entry() {
         red_text(&mut app)
             .contains("Not imported: no certificate in 'other.crt' matches the private key.")
     );
-    assert!(app.key_import.is_none() && app.alias_prompt.is_none());
+    assert!(app.modal.is_none());
     // Leaving the browser leaves the import.
     import(&mut app, "only");
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_import.is_none() && !app.importing);
+    assert!(app.modal.is_none());
     import(&mut app, "only");
     type_password(&mut app, "five");
     press(&mut app, KeyCode::Enter);
-    assert!(app.key_import.is_none() && !app.importing);
+    assert!(app.file_picker().is_none() && app.alias_prompt().is_some());
     // The alias is checked like any other.
     type_alias(&mut app, "LEAF");
     assert!(red_text(&mut app).contains("An entry named 'leaf' already exists."));
@@ -89,7 +89,7 @@ fn importing_a_key_pair_adds_a_private_key_entry() {
     assert!(red_text(&mut app).contains("Incorrect password."));
     assert!(screen(&mut app, 120, 24).contains("Password of 'locked.pem': _"));
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_import.is_none());
+    assert!(app.import_password().is_none());
     // The same key as DER, with its certificate in another file.
     write("der.p8", &encrypted);
     import(&mut app, "der");
@@ -110,7 +110,7 @@ fn importing_a_key_pair_adds_a_private_key_entry() {
     import(&mut app, "many");
     assert!(red_text(&mut app).contains("'many.pem' holds several private keys"));
     fs::remove_file(directory.path().join("many.pem")).unwrap();
-    app.import_file(&directory.path().join("many.pem"));
+    app.import_file(&directory.path().join("many.pem"), None);
     let message = app.message.as_ref().unwrap();
     assert!(message.0.starts_with("Cannot read") && message.1);
 }
@@ -140,13 +140,13 @@ fn entries_are_copied_from_another_keystore() {
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Enter);
     assert!(screen(&mut app, 120, 24).contains("Password of key 'own': _"));
-    assert!(app.key_unlock.is_some() && app.copying.is_none());
+    assert!(app.key_unlock().is_some() && app.copying().is_none());
     type_password(&mut app, "wrong");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("Incorrect password."));
-    assert!(app.key_unlock.is_some());
+    assert!(app.key_unlock().is_some());
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_unlock.is_none() && app.copying.is_some() && app.alias_prompt.is_none());
+    assert!(app.key_unlock().is_none() && app.copying().is_some() && app.alias_prompt().is_none());
 
     // The selection wraps; `a` chooses all entries that can be copied, including locked keys.
     press(&mut app, KeyCode::Down);
@@ -173,7 +173,7 @@ fn entries_are_copied_from_another_keystore() {
         app.message,
         Some(("Imported 3 entries from 'source.jks'.".into(), false))
     );
-    assert!(app.modified && app.copying.is_none() && app.key_unlock.is_none());
+    assert!(app.modified && app.copying().is_none() && app.key_unlock().is_none());
     assert_eq!(app.entries.len(), 5);
     press(&mut app, KeyCode::Char('w'));
     assert!(!app.modified, "{:?}", app.message);
@@ -197,7 +197,7 @@ fn entries_are_copied_from_another_keystore() {
     assert!(rendered.contains("[ ] own | Private key (alias exists, key password needed)"));
     press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Enter);
-    assert!(app.key_unlock.is_none());
+    assert!(app.key_unlock().is_none());
     assert_eq!(
         app.message,
         Some((
@@ -228,7 +228,7 @@ fn entries_are_copied_from_another_keystore() {
     type_password(&mut app, "changeit");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Esc);
-    assert!(app.copying.is_none());
+    assert!(app.copying().is_none());
     assert_eq!(app.entries.len(), 6);
 
     // An entry that fails stops the copy; those before it stay.
@@ -336,7 +336,7 @@ fn key_pairs_are_imported_from_and_into_pkcs12_keystores() {
     type_password(&mut app, "srcpass");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("'none.p12' holds no entries."));
-    assert!(app.key_import.is_none() && app.copying.is_none());
+    assert!(app.import_password().is_none() && app.copying().is_none());
     // One with several entries lists them. Entries whose alias exists are
     // skipped, and the others keep their alias.
     import(&mut app, "two");
@@ -422,7 +422,7 @@ fn exporting_a_private_key_writes_a_new_protected_file() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('e'));
     assert!(red_text(&mut app).contains("the key 'own' has a password of its own"));
-    assert!(app.key_export.is_none());
+    assert!(app.key_export().is_none());
     press(&mut app, KeyCode::Down);
     let chain = app.entries[2].certificates().to_vec();
 
@@ -434,7 +434,7 @@ fn exporting_a_private_key_writes_a_new_protected_file() {
     assert!(!press(&mut app, KeyCode::Char('q')));
     press(&mut app, KeyCode::Backspace);
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_export.is_none());
+    assert!(app.key_export().is_none());
     press(&mut app, KeyCode::Char('e'));
     press(&mut app, KeyCode::Enter);
     let rendered = screen(&mut app, 120, 24);
@@ -548,12 +548,12 @@ fn exporting_a_private_key_writes_a_new_protected_file() {
     press(&mut app, KeyCode::Char('y'));
     assert!(app.entries.is_empty());
     press(&mut app, KeyCode::Char('e'));
-    assert!(app.key_export.is_none() && app.message.is_none());
+    assert!(app.key_export().is_none() && app.message.is_none());
     let mut app = App::default();
     press(&mut app, KeyCode::Char('e'));
     app.handle_key_export(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     app.export_key(&file("none.key"), 0, "", false);
-    assert!(app.key_export.is_none() && app.message.is_none());
+    assert!(app.key_export().is_none() && app.message.is_none());
     assert!(!file("none.key").exists());
 }
 
@@ -585,7 +585,7 @@ fn changing_the_password_is_written_on_save() {
     let rendered = screen(&mut app, 120, 24);
     assert!(rendered.contains("Password changed"));
     assert!(rendered.contains("[modified]"));
-    assert!(app.new_password.is_none());
+    assert!(app.new_password().is_none());
     assert_eq!(aliases(&path), ["root-cert", "server-key"]);
 
     press(&mut app, KeyCode::Char('w'));
@@ -606,7 +606,7 @@ fn changing_the_password_is_written_on_save() {
             press(&mut app, KeyCode::Enter);
         }
         assert!(!press(&mut app, KeyCode::Esc));
-        assert!(app.new_password.is_none() && !app.modified);
+        assert!(app.new_password().is_none() && !app.modified);
     }
 }
 
@@ -724,9 +724,12 @@ fn failed_certificate_read_clears_pending_key_import() {
     write("five.crt", &ed25519_certificate("five", "five", 5, 5));
 
     // Importing a standalone key enters the certificate-picker stage with the
-    // decrypted key held in `key_import`.
+    // decrypted key held in `PickerPurpose::ImportCertificates`.
     import(&mut app, "only");
-    assert!(app.key_import.is_some());
+    assert!(matches!(
+        app.picker_purpose(),
+        Some(PickerPurpose::ImportCertificates(_))
+    ));
     assert!(screen(&mut app, 120, 24).contains(" Certificate file of the imported key "));
 
     // If reading the chosen certificate file fails, the pending key is dropped
@@ -734,7 +737,7 @@ fn failed_certificate_read_clears_pending_key_import() {
     type_password(&mut app, "huge");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("Cannot read"));
-    assert!(app.key_import.is_none() && !app.importing);
+    assert!(app.modal.is_none());
 
     press(&mut app, KeyCode::Char('o'));
     assert!(!screen(&mut app, 120, 24).contains(" Certificate file of the imported key "));

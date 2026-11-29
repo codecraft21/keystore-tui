@@ -28,7 +28,7 @@ fn java_unicode_keystores_open_through_the_password_prompt() {
         fs::write(&path, data).unwrap();
         let mut app = App::default();
         app.open_file(path.clone());
-        assert!(app.password_prompt.is_some());
+        assert!(app.password_prompt().is_some());
         assert!(app.entries.is_empty());
         type_password(&mut app, password);
         assert!(screen(&mut app, 100, 24).contains(&format!(
@@ -37,7 +37,7 @@ fn java_unicode_keystores_open_through_the_password_prompt() {
         )));
         assert!(!screen(&mut app, 100, 24).contains(password));
         press(&mut app, KeyCode::Enter);
-        assert!(app.password_prompt.is_none());
+        assert!(app.password_prompt().is_none());
         assert!(app.error.is_none());
         assert_eq!(app.keystore_path, Some(path));
         assert_eq!(app.entries[0].alias, alias);
@@ -56,7 +56,7 @@ fn pkcs12_renamed_as_jks_opens_after_password_verification() {
     .unwrap();
     let mut app = App::default();
     app.open_file(path.clone());
-    assert!(app.password_prompt.is_some());
+    assert!(app.password_prompt().is_some());
     type_password(&mut app, "wrong");
     press(&mut app, KeyCode::Enter);
     assert!(app.entries.is_empty());
@@ -79,7 +79,7 @@ fn passwordless_cacerts_opens_without_a_prompt() {
     let mut app = App::default();
     app.open_file(path.clone());
     assert_eq!(app.keystore_path, Some(path));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
     assert_eq!(app.entries.len(), 1);
     assert_eq!(app.entries[0].alias, "root-cert");
@@ -97,15 +97,15 @@ fn encrypted_cacerts_without_mac_prompts_and_allows_password_retry() {
     .unwrap();
     let mut app = App::default();
     app.open_file(path.clone());
-    assert!(app.password_prompt.is_some());
+    assert!(app.password_prompt().is_some());
     assert!(app.entries.is_empty());
     type_password(&mut app, "wrong");
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_some());
+    assert!(app.password_prompt().is_some());
     assert!(app.entries.is_empty());
     type_password(&mut app, "changeit");
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
     assert_eq!(app.keystore_path, Some(path));
     assert_eq!(app.entries.len(), 1);
@@ -129,15 +129,15 @@ fn openssl_stores_without_mac_prompt_until_the_right_password() {
         fs::write(&path, data).unwrap();
         let mut app = App::default();
         app.open_file(path);
-        assert!(app.password_prompt.is_some());
+        assert!(app.password_prompt().is_some());
         // RC4 has no padding, and this password passes the AES padding check.
         type_password(&mut app, "wrong130");
         press(&mut app, KeyCode::Enter);
-        assert!(app.password_prompt.is_some());
+        assert!(app.password_prompt().is_some());
         assert!(app.entries.is_empty());
         type_password(&mut app, "changeit");
         press(&mut app, KeyCode::Enter);
-        assert!(app.password_prompt.is_none());
+        assert!(app.password_prompt().is_none());
         assert_eq!(app.entries.len(), 1);
         assert!(app.warning.is_none());
     }
@@ -159,7 +159,7 @@ fn reopening_and_cancelling_preserves_the_previous_keystore() {
     assert!(screen(&mut app, 200, 24).contains("b.jks"));
     press(&mut app, KeyCode::End);
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
     assert!(screen(&mut app, 200, 24).contains(&format!("Path: '{}'", original.display())));
     assert_eq!(app.keystore_path, Some(original));
 
@@ -187,14 +187,21 @@ fn password_is_masked_and_failed_verification_can_be_retried() {
     press(&mut app, KeyCode::Enter);
     assert!(app.keystore_path.is_none());
     assert!(app.entries.is_empty());
-    assert!(app.password_prompt.as_ref().unwrap().password.0.is_empty());
+    assert!(
+        app.password_prompt()
+            .as_ref()
+            .unwrap()
+            .password
+            .0
+            .is_empty()
+    );
     assert!(red_text(&mut app).contains("Incorrect password or keystore integrity check failed"));
     assert!(!screen(&mut app, 100, 24).contains("root-cert"));
 
     type_password(&mut app, "changeit!");
     press(&mut app, KeyCode::Backspace);
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert_eq!(app.entries.len(), 2);
     assert!(app.error.is_none());
 }
@@ -217,7 +224,7 @@ fn cancelling_a_password_prompt_preserves_the_loaded_entries() {
     let other = canonical_path::canonicalize(&directory.path().join("b-other.jks")).unwrap();
     assert!(screen(&mut app, 200, 24).contains(&format!("Path: '{}'", other.display())));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert_eq!(
         app.keystore_path,
         Some(canonical_path::canonicalize(&original).unwrap())
@@ -229,7 +236,7 @@ fn cancelling_a_password_prompt_preserves_the_loaded_entries() {
     assert_eq!(app.entries.len(), 2);
     assert!(screen(&mut app, 100, 24).contains("server-key"));
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     assert!(screen(&mut app, 200, 30).contains(&format!(
         "Path: '{}'",
         canonical_path::canonicalize(&original).unwrap().display()

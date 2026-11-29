@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
 use crate::{
-    App, MAX_KEYSTORE_SIZE, Password, certificate_file,
+    App, MAX_KEYSTORE_SIZE, Modal, Password, PickerPurpose, certificate_file,
     editing::{Action, AliasPrompt},
     keystore::{self, Content},
     legacy_pem, pkcs12, read_limited, save,
@@ -43,32 +43,13 @@ pub enum Locked {
     Jks(keystore::Keystore),
 }
 
-/// A key pair import that is waiting for the user.
-pub struct KeyImport {
+/// A key or keystore import waiting for its file's password.
+pub struct LockedImport {
     /// The file the key comes from, as shown in messages.
-    file: String,
-    stage: Stage,
-}
-
-enum Stage {
-    /// The password of the key's file is being typed.
-    Locked {
-        source: Locked,
-        chains: Chains,
-        password: Password,
-    },
-    /// The file browser is choosing the file with the key's certificates.
-    Certificates(Key),
-}
-
-impl KeyImport {
-    /// The file whose password is being typed and the password so far.
-    pub fn password(&self) -> Option<(&str, &str)> {
-        match &self.stage {
-            Stage::Locked { password, .. } => Some((&self.file, &password.0)),
-            Stage::Certificates(_) => None,
-        }
-    }
+    pub(crate) file: String,
+    source: Locked,
+    chains: Chains,
+    pub(crate) password: Password,
 }
 
 /// Looks for a private key in the file content `data`. `None` means the
@@ -187,29 +168,24 @@ pub(crate) fn name(path: &Path) -> String {
 
 impl App {
     /// Imports from the file chosen in the file browser: a key pair if the
-    /// file holds a private key, a trusted certificate otherwise.
-    pub(crate) fn import_file(&mut self, path: &Path) {
-        let pending = self.key_import.take();
+    /// file holds a private key, a trusted certificate otherwise. When
+    /// `pending_key` is `Some`, the chosen file provides its certificates.
+    pub(crate) fn import_file(&mut self, path: &Path, pending_key: Option<Key>) {
         let read = read_limited(path, MAX_KEYSTORE_SIZE)
             .map(Zeroizing::new)
             .map_err(|error| format!("Cannot read {}: {error}", path.display()));
         let file = name(path);
-        let result = read.and_then(|data| match pending {
-            Some(KeyImport {
-                stage: Stage::Certificates(key),
-                ..
-            }) => self.ask_key_alias(&file, key, &chains(&data)),
-            _ => match find(&data).map_err(|error| format!("'{file}' {error}."))? {
+        let result = read.and_then(|data| match pending_key {
+            Some(key) => self.ask_key_alias(&file, key, &chains(&data)),
+            None => match find(&data).map_err(|error| format!("'{file}' {error}."))? {
                 Some(Found::Key(key)) => self.import_key(file, key, chains(&data)),
                 Some(Found::Locked(source)) => {
-                    self.key_import = Some(KeyImport {
+                    self.set_modal(Modal::ImportPassword(LockedImport {
                         file,
-                        stage: Stage::Locked {
-                            source,
-                            chains: chains(&data),
-                            password: Password::default(),
-                        },
-                    });
+                        source,
+                        chains: chains(&data),
+                        password: Password::default(),
+                    }));
                     Ok(())
                 }
                 None => self.import_certificate(path, &data),
@@ -226,14 +202,7 @@ impl App {
         if !chains.is_empty() {
             return self.ask_key_alias(&file, key, &chains);
         }
-        self.open_picker();
-        if self.file_picker.is_some() {
-            self.importing = true;
-            self.key_import = Some(KeyImport {
-                file,
-                stage: Stage::Certificates(key),
-            });
-        }
+        self.open_picker_for(PickerPurpose::ImportCertificates(key));
         Ok(())
     }
 
@@ -254,37 +223,21 @@ impl App {
         let alias = certificate_file::subject_name(&chain[0])
             .unwrap_or_default()
             .to_lowercase();
-        self.alias_prompt = Some(AliasPrompt {
+        self.set_modal(Modal::AliasPrompt(AliasPrompt {
             action: Action::ImportKey(key, chain),
             alias,
-        });
+        }));
         Ok(())
     }
 
-    /// Whether the password of a key's file is being typed.
-    pub(crate) fn unlocking_import(&self) -> bool {
-        self.key_import
-            .as_ref()
-            .is_some_and(|import| import.password().is_some())
-    }
-
-    /// Stops choosing the certificate file of a key, wiping the key.
-    pub(crate) fn cancel_key_import(&mut self) {
-        self.key_import = None;
-    }
-
     pub(crate) fn handle_import_password(&mut self, key: KeyEvent) {
-        let Some(KeyImport {
-            stage: Stage::Locked { password, .. },
-            ..
-        }) = &mut self.key_import
-        else {
+        let Some(Modal::ImportPassword(import)) = self.modal.as_deref_mut() else {
             return;
         };
         match key.code {
-            KeyCode::Esc => self.key_import = None,
-            KeyCode::Char(ch) if crate::is_text_input(key.modifiers) => password.push(ch),
-            KeyCode::Backspace => password.pop(),
+            KeyCode::Esc => self.modal = None,
+            KeyCode::Char(ch) if crate::is_text_input(key.modifiers) => import.password.push(ch),
+            KeyCode::Backspace => import.password.pop(),
             KeyCode::Enter => {
                 if let Err(error) = self.unlock_import() {
                     self.message = Some((error, true));
@@ -297,15 +250,12 @@ impl App {
     /// Reads the key with the typed password. A wrong password leaves the
     /// prompt open for another attempt.
     fn unlock_import(&mut self) -> Result<(), String> {
-        let Some(KeyImport {
+        let Some(Modal::ImportPassword(LockedImport {
             file,
-            stage:
-                Stage::Locked {
-                    source,
-                    chains,
-                    password,
-                },
-        }) = self.key_import.take()
+            source,
+            chains,
+            password,
+        })) = self.take_modal()
         else {
             return Ok(());
         };
@@ -340,14 +290,12 @@ impl App {
         match unlocked {
             Some(key) => self.import_key(file, key, chains),
             None => {
-                self.key_import = Some(KeyImport {
+                self.set_modal(Modal::ImportPassword(LockedImport {
                     file,
-                    stage: Stage::Locked {
-                        source,
-                        chains,
-                        password: Password::default(),
-                    },
-                });
+                    source,
+                    chains,
+                    password: Password::default(),
+                }));
                 Err("Incorrect password.".into())
             }
         }

@@ -2,6 +2,7 @@
 //! another private key of the keystore: the key algorithms, and adding the
 //! result to the open keystore once its form is filled in.
 use std::{
+    borrow::Cow,
     fmt::Write as _,
     sync::{
         OnceLock,
@@ -34,7 +35,7 @@ use ratatui::{
 use zeroize::Zeroizing;
 
 use crate::{
-    App,
+    App, Modal,
     certificate_form::{Form, Outcome},
     editing::{Action, AliasPrompt},
     key_import::Key,
@@ -61,13 +62,16 @@ impl Algorithm {
         Self::Ed25519,
     ];
 
-    pub fn label(self) -> String {
+    pub fn label(self) -> Cow<'static, str> {
         match self {
-            Self::Rsa(bits) => format!("RSA {bits}"),
-            Self::Ec(CurveId::P256) => "EC P-256".into(),
-            Self::Ec(CurveId::P384) => "EC P-384".into(),
-            Self::Ec(CurveId::P521) => "EC P-521".into(),
-            Self::Ed25519 => "Ed25519".into(),
+            Self::Rsa(2048) => Cow::Borrowed("RSA 2048"),
+            Self::Rsa(3072) => Cow::Borrowed("RSA 3072"),
+            Self::Rsa(4096) => Cow::Borrowed("RSA 4096"),
+            Self::Rsa(bits) => Cow::Owned(format!("RSA {bits}")),
+            Self::Ec(CurveId::P256) => Cow::Borrowed("EC P-256"),
+            Self::Ec(CurveId::P384) => Cow::Borrowed("EC P-384"),
+            Self::Ec(CurveId::P521) => Cow::Borrowed("EC P-521"),
+            Self::Ed25519 => Cow::Borrowed("Ed25519"),
         }
     }
 }
@@ -385,28 +389,28 @@ impl App {
     /// Opens the form for a new key pair.
     pub(crate) fn ask_generate(&mut self) {
         if self.editable() {
-            self.generating = Some(Form::default());
+            self.set_modal(Modal::Generating(Form::default()));
         }
     }
 
     pub(crate) fn handle_generate(&mut self, key: KeyEvent) {
-        let Some(form) = &mut self.generating else {
+        let Some(Modal::Generating(form)) = self.modal.as_deref_mut() else {
             return;
         };
         match form.handle_key(key) {
             Outcome::Editing => {}
-            Outcome::Cancelled => self.generating = None,
+            Outcome::Cancelled => self.modal = None,
             // The alias is asked first, so that no generated key is thrown away.
             Outcome::Submitted(algorithm, request) => {
-                if let Some(form) = self.generating.take() {
-                    self.alias_prompt = Some(AliasPrompt {
+                if let Some(Modal::Generating(form)) = self.take_modal() {
+                    self.set_modal(Modal::AliasPrompt(AliasPrompt {
                         alias: form.common_name().to_lowercase(),
                         action: Action::Generate(Box::new(Pending {
                             form,
                             algorithm,
                             request,
                         })),
-                    });
+                    }));
                 }
             }
         }
@@ -431,9 +435,12 @@ impl App {
         let signer_alias = signer
             .and_then(|index| self.entries.get(index))
             .map(|entry| entry.alias.clone());
-        self.generation = Some(Job::start(alias, algorithm, signer_alias, move || {
-            generate(algorithm, &request, issuer)
-        }));
+        self.set_modal(Modal::Generation(Job::start(
+            alias,
+            algorithm,
+            signer_alias,
+            move || generate(algorithm, &request, issuer),
+        )));
     }
 
     /// The private key at `signer` and its chain, read on the UI thread.
@@ -456,7 +463,9 @@ impl App {
     /// Cancels the key pair being generated: its thread is left to finish,
     /// and the key it makes is wiped when the result finds no receiver.
     pub(crate) fn cancel_generation(&mut self) {
-        if let Some(job) = self.generation.take() {
+        if matches!(self.modal.as_deref(), Some(Modal::Generation(_)))
+            && let Some(Modal::Generation(job)) = self.take_modal()
+        {
             let message = format!(
                 "Generating {} key pair '{}' was cancelled.",
                 job.algorithm.label(),
@@ -469,7 +478,7 @@ impl App {
     /// Adds the generated key pair once its thread is done. Returns whether
     /// a generation finished.
     pub(crate) fn poll_generation(&mut self) -> bool {
-        let Some(job) = &self.generation else {
+        let Some(Modal::Generation(job)) = self.modal.as_deref() else {
             return false;
         };
         let result = match job.result.try_recv() {
@@ -477,7 +486,7 @@ impl App {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err(NOT_GENERATED.into()),
         };
-        let Some(job) = self.generation.take() else {
+        let Some(Modal::Generation(job)) = self.take_modal() else {
             return false;
         };
         let added = result.and_then(|(key, chain)| {
@@ -510,7 +519,7 @@ impl App {
     /// Waits for the key pair being generated and adds it. Returns whether
     /// one was being generated.
     pub(crate) fn finish_generation(&mut self) -> bool {
-        if self.generation.is_none() {
+        if !matches!(self.modal.as_deref(), Some(Modal::Generation(_))) {
             return false;
         }
         while !self.poll_generation() {
@@ -722,6 +731,10 @@ mod tests {
                 "RSA 2048", "RSA 3072", "RSA 4096", "EC P-256", "EC P-384", "EC P-521", "Ed25519"
             ]
         );
+        for algorithm in Algorithm::ALL {
+            assert!(matches!(algorithm.label(), Cow::Borrowed(_)));
+        }
+        assert!(matches!(Algorithm::Rsa(1024).label(), Cow::Owned(_)));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
-    App, Confirm, Password, canonical_path,
+    App, Confirm, Modal, Password, canonical_path,
     keystore::{self, Kind},
     path_bar, pkcs12, save,
 };
@@ -75,7 +75,9 @@ impl App {
             .keystore_path
             .as_deref()
             .unwrap_or(Path::new("keystore.jks"));
-        self.save_as = Some(save::SaveAsPrompt::for_new(path_bar::directory(current)));
+        self.set_modal(Modal::SaveAs(save::SaveAsPrompt::for_new(
+            path_bar::directory(current),
+        )));
     }
 
     /// Checks the typed name, then asks for the new keystore's password.
@@ -86,8 +88,9 @@ impl App {
                 true,
             ));
         } else {
-            self.save_as = None;
-            self.new_password = Some(NewPasswordPrompt::new(Purpose::Create(path)));
+            self.set_modal(Modal::NewPassword(NewPasswordPrompt::new(Purpose::Create(
+                path,
+            ))));
         }
     }
 
@@ -119,7 +122,7 @@ impl App {
             })
         };
         match purpose {
-            Ok(purpose) => self.new_password = Some(NewPasswordPrompt::new(purpose)),
+            Ok(purpose) => self.set_modal(Modal::NewPassword(NewPasswordPrompt::new(purpose))),
             Err(error) => self.message = Some((error, true)),
         }
     }
@@ -133,9 +136,8 @@ impl App {
             .as_ref()
             .is_some_and(|document| document.unlocks_key(index, Some(&typed.0)) == Ok(true));
         if unlocked {
-            self.new_password = Some(NewPasswordPrompt::new(Purpose::KeyChange(
-                index,
-                Some(typed),
+            self.set_modal(Modal::NewPassword(NewPasswordPrompt::new(
+                Purpose::KeyChange(index, Some(typed)),
             )));
         } else {
             // The prompt stays open for another attempt.
@@ -166,16 +168,16 @@ impl App {
     /// Asks for the open keystore's new password.
     pub(crate) fn ask_password_change(&mut self) {
         if self.editable() {
-            self.new_password = Some(NewPasswordPrompt::new(Purpose::Change));
+            self.set_modal(Modal::NewPassword(NewPasswordPrompt::new(Purpose::Change)));
         }
     }
 
     pub(crate) fn handle_new_password(&mut self, key: KeyEvent) {
-        let Some(prompt) = &mut self.new_password else {
+        let Some(Modal::NewPassword(prompt)) = self.modal.as_deref_mut() else {
             return;
         };
         match key.code {
-            KeyCode::Esc => self.new_password = None,
+            KeyCode::Esc => self.modal = None,
             KeyCode::Char(ch) if crate::is_text_input(key.modifiers) => prompt.current.push(ch),
             KeyCode::Backspace => prompt.current.pop(),
             KeyCode::Enter => {
@@ -193,7 +195,9 @@ impl App {
                     }
                     Some(_) => {
                         // Dropping the prompt and `typed` wipes the passwords.
-                        let prompt = self.new_password.take().unwrap();
+                        let Some(Modal::NewPassword(prompt)) = self.take_modal() else {
+                            return;
+                        };
                         match prompt.purpose {
                             Purpose::Create(path) => self.create_keystore(path, &typed.0),
                             Purpose::Change => self.change_password(&typed.0),

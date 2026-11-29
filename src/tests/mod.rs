@@ -31,10 +31,12 @@ mod secret_keys;
 mod signing_requests;
 
 fn browsing(directory: &Path) -> App {
-    App {
-        file_picker: Some(FilePicker::new(directory).unwrap()),
-        ..App::default()
-    }
+    let mut app = App::default();
+    app.set_modal(Modal::FilePicker(
+        FilePicker::new(directory).unwrap(),
+        PickerPurpose::Open,
+    ));
+    app
 }
 
 fn press(app: &mut App, code: KeyCode) -> bool {
@@ -199,4 +201,13 @@ fn type_new_password(app: &mut App, first: &str, second: &str) {
     press(app, KeyCode::Enter);
     type_password(app, second);
     press(app, KeyCode::Enter);
+}
+
+#[test]
+fn app_keeps_modal_states_off_the_stack() {
+    assert!(
+        std::mem::size_of::<App>() <= 512,
+        "App grew to {} bytes",
+        std::mem::size_of::<App>()
+    );
 }

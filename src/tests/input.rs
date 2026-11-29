@@ -71,7 +71,10 @@ fn altgr_is_typed_on_windows_and_other_modifier_chords_are_ignored() {
     }
     // Only Windows reports AltGr as Ctrl+Alt; elsewhere it is a shortcut chord.
     let expected = if cfg!(windows) { "@€X" } else { "X" };
-    assert_eq!(*app.password_prompt.as_ref().unwrap().password.0, expected);
+    assert_eq!(
+        *app.password_prompt().as_ref().unwrap().password.0,
+        expected
+    );
 }
 
 #[test]

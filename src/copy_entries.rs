@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use crate::{
-    App,
+    App, Modal,
     editing::{Action, AliasPrompt},
     key_import::Key,
     key_unlock,
@@ -267,13 +267,13 @@ impl App {
             .document
             .as_ref()
             .is_none_or(|document| document.format() != Format::Jks);
-        self.copying = Some(Selection::new(
+        self.set_modal(Modal::Copying(Selection::new(
             file,
             source,
             entries,
             &self.entries,
             allows_secret_keys,
-        ));
+        )));
         if single {
             self.copy_chosen();
         }
@@ -281,11 +281,11 @@ impl App {
     }
 
     pub(crate) fn handle_selection(&mut self, key: KeyEvent) {
-        let Some(selection) = &mut self.copying else {
+        let Some(Modal::Copying(selection)) = self.modal.as_deref_mut() else {
             return;
         };
         match key.code {
-            KeyCode::Esc => self.copying = None,
+            KeyCode::Esc => self.modal = None,
             KeyCode::Down | KeyCode::Char('j') => selection.step(true),
             KeyCode::Up | KeyCode::Char('k') => selection.step(false),
             KeyCode::Char('a') => selection.toggle_all(),
@@ -304,17 +304,17 @@ impl App {
     /// Copies the chosen entries. If any chosen entry that will be imported
     /// has a password of its own, prompts for it first.
     fn copy_chosen(&mut self) {
-        let Some(selection) = self.copying.take() else {
+        let Some(Modal::Copying(selection)) = self.take_modal() else {
             return;
         };
         let picked = selection.picked();
         if let [index] = picked[..] {
             if selection.availability[index] == Availability::NeedsPassword {
-                self.key_unlock = Some(key_unlock::KeyUnlock::for_copy(
+                self.set_modal(Modal::KeyUnlock(key_unlock::KeyUnlock::for_copy(
                     selection,
                     vec![index],
                     vec![index],
-                ));
+                )));
                 return;
             }
             self.finish_copy(selection, vec![index], &[]);
@@ -339,7 +339,9 @@ impl App {
             })
             .collect();
         if !pending.is_empty() {
-            self.key_unlock = Some(key_unlock::KeyUnlock::for_copy(selection, picked, pending));
+            self.set_modal(Modal::KeyUnlock(key_unlock::KeyUnlock::for_copy(
+                selection, picked, pending,
+            )));
             return;
         }
         self.finish_copy(selection, picked, &[]);
@@ -362,21 +364,21 @@ impl App {
             let entry = &selection.entries[index];
             match selection.item(index, password_for(index)) {
                 Ok(item) => {
-                    self.alias_prompt = Some(AliasPrompt {
+                    self.set_modal(Modal::AliasPrompt(AliasPrompt {
                         action: match item {
                             Item::Certificate(certificate) => Action::Import(certificate),
                             Item::Key(key, chain) => Action::ImportKey(key, chain),
                             Item::Secret(key) => Action::ImportSecret(key),
                         },
                         alias: entry.alias.to_lowercase(),
-                    });
+                    }));
                 }
                 Err(reason) => {
                     let message = format!("'{}' is not copied: {reason}.", entry.alias);
                     self.message = Some((message, true));
                     // The list stays open, unless this was its only entry.
                     if selection.entries.len() > 1 {
-                        self.copying = Some(selection);
+                        self.set_modal(Modal::Copying(selection));
                     }
                 }
             }

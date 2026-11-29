@@ -13,7 +13,7 @@ fn malformed_counts_report_an_error_and_preserve_the_loaded_keystore() {
     let malformed = directory.path().join("malformed.jks");
     fs::write(&malformed, data).unwrap();
     app.open_file(malformed);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert_eq!(app.keystore_path, Some(original));
     assert!(red_text(&mut app).contains("not a valid JKS keystore"));
 
@@ -27,7 +27,7 @@ fn malformed_counts_report_an_error_and_preserve_the_loaded_keystore() {
 fn example_fixture_has_twenty_certificates_and_two_expired_entries() {
     let mut app = App::default();
     app.open_file(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/example.jks"));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
     assert_eq!(app.entries.len(), 20);
     let now = Asn1Time::new(2026, 10, 28, 0, 0, 0, true)
@@ -152,7 +152,7 @@ fn jks_renamed_as_p12_still_uses_jks_content() {
     let mut app = App::default();
     app.open_file(path.clone());
     assert_eq!(app.keystore_path, Some(path));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
 }
 
@@ -182,7 +182,7 @@ fn pkcs12_without_mac_and_invalid_ciphertext_opens_as_incomplete() {
     .unwrap();
     let mut app = App::default();
     app.open_file(path);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.entries.is_empty());
     assert!(screen(&mut app, 100, 24).contains("entry list is incomplete"));
 }
@@ -195,7 +195,7 @@ fn truncated_pkcs12_is_rejected_before_password_prompt() {
     fs::write(&path, &fixture[..fixture.len() - 1]).unwrap();
     let mut app = App::default();
     app.open_file(path);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(red_text(&mut app).contains("not a valid PKCS12 keystore"));
 }
 
@@ -239,7 +239,7 @@ fn a_missing_file_reports_an_error_and_allows_recovery() {
 
     assert!(!press(&mut app, KeyCode::Enter));
     assert!(app.keystore_path.is_none());
-    assert!(app.file_picker.is_some());
+    assert!(app.file_picker().is_some());
     assert!(screen(&mut app, 200, 24).contains("Could not open selection"));
 
     fs::write(&path, empty_keystore()).unwrap();
@@ -258,19 +258,22 @@ fn invalid_file_shows_a_red_error_and_valid_selection_recovers() {
     let mut app = browsing(directory.path());
 
     press(&mut app, KeyCode::Enter);
-    assert!(app.file_picker.is_none());
-    assert!(app.password_prompt.is_none());
+    assert!(app.file_picker().is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.keystore_path.is_none());
     assert!(red_text(&mut app).contains("not a valid JKS keystore"));
 
-    app.file_picker = Some(FilePicker::new(directory.path()).unwrap());
+    app.set_modal(Modal::FilePicker(
+        FilePicker::new(directory.path()).unwrap(),
+        PickerPurpose::Open,
+    ));
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_some());
+    assert!(app.password_prompt().is_some());
     assert!(app.error.is_none());
     type_password(&mut app, "changeit");
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     let content = screen(&mut app, 100, 24);
     for expected in [
         "root-cert",
@@ -298,7 +301,7 @@ fn truncated_files_are_rejected_before_the_password_prompt() {
     let mut app = browsing(directory.path());
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.keystore_path.is_none());
     assert!(red_text(&mut app).contains("not a valid JKS keystore"));
 }
@@ -314,5 +317,5 @@ fn a_read_failure_is_reported_in_red_without_losing_the_loaded_keystore() {
     assert!(red_text(&mut app).contains("Cannot read"));
     assert!(screen(&mut app, 200, 24).contains(&format!("Path: '{}'", original.display())));
     assert_eq!(app.keystore_path, Some(original));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
 }

@@ -22,7 +22,7 @@ fn a_ca_reply_replaces_the_chain_of_its_private_key() {
     select(&mut app, "server-key");
     press(&mut app, KeyCode::Char('R'));
     assert!(red_text(&mut app).contains("No reply imported: the key 'server-key'"));
-    assert!(app.file_picker.is_none() && app.reply.is_none());
+    assert!(app.file_picker().is_none());
 
     let document = app.document.as_mut().unwrap();
     let to = document
@@ -51,7 +51,7 @@ fn a_ca_reply_replaces_the_chain_of_its_private_key() {
     press(&mut app, KeyCode::Char('R'));
     assert!(screen(&mut app, 120, 24).contains(" CA reply for 'leaf' "));
     press(&mut app, KeyCode::Esc);
-    assert!(app.file_picker.is_none() && app.reply.is_none());
+    assert!(app.file_picker().is_none());
 
     // Files without a certificate for this key change nothing.
     reply(&mut app, "none");
@@ -217,7 +217,7 @@ fn a_chain_is_edited_one_certificate_at_a_time() {
     // Only a private key has a chain to edit.
     press(&mut app, KeyCode::Char('C'));
     assert!(red_text(&mut app).contains("Only a private key has a certificate chain to edit."));
-    assert!(app.chain_menu.is_none());
+    assert!(app.chain_menu().is_none());
 
     let document = app.document.as_mut().unwrap();
     let to = document
@@ -235,21 +235,21 @@ fn a_chain_is_edited_one_certificate_at_a_time() {
     assert!(rendered.contains("a Append from file | x Remove last | Esc Cancel | Ctrl+C Quit"));
     // Other keys, `q` among them, do nothing here; Esc leaves.
     assert!(!press(&mut app, KeyCode::Char('q')));
-    assert!(app.chain_menu.is_some());
+    assert!(app.chain_menu().is_some());
     press(&mut app, KeyCode::Esc);
-    assert!(app.chain_menu.is_none());
+    assert!(app.chain_menu().is_none());
     // The key's own certificate stays.
     press(&mut app, KeyCode::Char('C'));
     press(&mut app, KeyCode::Char('x'));
     assert!(red_text(&mut app).contains("The chain holds only the key's own certificate"));
-    assert!(app.chain_menu.is_none() && !app.modified);
+    assert!(app.chain_menu().is_none() && !app.modified);
 
     // Esc in the browser gives up.
     press(&mut app, KeyCode::Char('C'));
     press(&mut app, KeyCode::Char('a'));
     assert!(screen(&mut app, 120, 24).contains(" Certificate to append to the chain of 'leaf' "));
     press(&mut app, KeyCode::Esc);
-    assert!(app.file_picker.is_none() && app.appending.is_none());
+    assert!(app.file_picker().is_none());
 
     // Only the issuer of the last certificate is appended, from a file
     // with that one certificate.

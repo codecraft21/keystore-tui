@@ -5,7 +5,8 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::{
-    App, MAX_KEYSTORE_SIZE, certificate::details, key_import, keystore::Kind, read_limited,
+    App, MAX_KEYSTORE_SIZE, PickerPurpose, certificate::details, key_import, keystore::Kind,
+    read_limited,
 };
 
 /// The chain a reply gives the PKCS #8 private key `key`: the certificate
@@ -59,10 +60,7 @@ impl App {
             Err("Only a private key takes a CA reply; import other certificates with i.".into())
         };
         match readable {
-            Ok(()) => {
-                self.open_picker();
-                self.reply = self.file_picker.is_some().then_some(index);
-            }
+            Ok(()) => self.open_picker_for(PickerPurpose::Reply(index)),
             Err(error) => self.message = Some((error, true)),
         }
     }

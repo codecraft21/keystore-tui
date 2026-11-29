@@ -108,11 +108,45 @@ struct PasswordPrompt {
     password: Password,
 }
 
+/// What the open file browser is choosing a file for.
+pub(crate) enum PickerPurpose {
+    Open,
+    Import,
+    ImportCertificates(key_import::Key),
+    Reply(usize),
+    AppendChain(usize),
+    SignRequest(usize),
+    ImportSecret,
+}
+
+/// The active modal workflow. Always held behind `Box<Modal>` on `App` so the
+/// mutually exclusive forms and prompts do not inflate `App`'s stack size.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Modal {
+    FilePicker(FilePicker, PickerPurpose),
+    PasswordPrompt(PasswordPrompt),
+    EntryDetails(entry_details::EntryDetails),
+    SaveAs(save::SaveAsPrompt),
+    AliasPrompt(editing::AliasPrompt),
+    NewPassword(new_password::NewPasswordPrompt),
+    Copying(copy_entries::Selection),
+    KeyUnlock(key_unlock::KeyUnlock),
+    KeyExport(key_export::KeyExport),
+    ImportPassword(key_import::LockedImport),
+    Generating(certificate_form::Form),
+    Generation(generate::Job),
+    ChainMenu(usize),
+    Requesting(new_request::NewRequest),
+    SignMenu(usize, Option<&'static str>),
+    Signing(sign::Signing),
+    Revoking(sign::Revoking),
+    SecretChoice(secret_entry::Chooser),
+    SecretExport(secret_entry::SecretExport),
+}
+
 #[derive(Default)]
 struct App {
     keystore_path: Option<PathBuf>,
-    file_picker: Option<FilePicker>,
-    password_prompt: Option<PasswordPrompt>,
     entries: Vec<KeystoreEntry>,
     /// Indices into `entries` shown by the table, after filtering and sorting.
     /// `entries_state` selects a position in this list.
@@ -122,7 +156,6 @@ struct App {
     /// Whether keys are typed into the filter instead of acting as shortcuts.
     editing_filter: bool,
     sort: SortOrder,
-    entry_details: Option<entry_details::EntryDetails>,
     error: Option<String>,
     startup_warning: Option<String>,
     /// Shown in yellow while the loaded file is displayed.
@@ -131,51 +164,12 @@ struct App {
     document: Option<save::Document>,
     /// Whether the entries differ from the file they were loaded from.
     modified: bool,
-    /// A question waiting for `y`; any other key cancels it.
+    /// A question waiting for `y`; any other key cancels it. Kept separate
+    /// from `modal` because quitting from entry details asks here and returns
+    /// to the details if cancelled.
     confirm: Option<Confirm>,
-    save_as: Option<save::SaveAsPrompt>,
-    alias_prompt: Option<editing::AliasPrompt>,
-    new_password: Option<new_password::NewPasswordPrompt>,
-    /// Whether the file browser is choosing a file to import from.
-    importing: bool,
-    /// Another keystore's entries, being chosen for copying.
-    copying: Option<copy_entries::Selection>,
-    /// Separate key passwords being prompted for a copy or conversion.
-    key_unlock: Option<key_unlock::KeyUnlock>,
-    /// The file name being typed for a private key export.
-    key_export: Option<key_export::KeyExport>,
-    /// A key pair import waiting for a password or a certificate file.
-    key_import: Option<key_import::KeyImport>,
-    /// The form for a new key pair, while it is filled in.
-    generating: Option<certificate_form::Form>,
-    /// The key pair being generated on a worker thread. A modal waits for
-    /// it, and every key but `Esc` and `Ctrl+C` is ignored meanwhile.
-    generation: Option<generate::Job>,
-    /// The private key, by its index in `entries`, whose chain is asked
-    /// about, and the one the file browser chooses a certificate to append
-    /// for.
-    chain_menu: Option<usize>,
-    appending: Option<usize>,
-    /// The private key, by its index in `entries`, whose CA reply the file
-    /// browser is choosing.
-    reply: Option<usize>,
-    /// A certificate request being made for a private key.
-    requesting: Option<new_request::NewRequest>,
-    /// The private key, by its index in `entries`, that is asked what to
-    /// sign (with any CA warning computed when the menu opens), and the one
-    /// the file browser chooses a request to sign for.
-    sign_menu: Option<(usize, Option<&'static str>)>,
-    signing_request: Option<usize>,
-    /// A certificate request being signed with a private key.
-    signing: Option<sign::Signing>,
-    /// A revocation list being signed with a private key.
-    revoking: Option<sign::Revoking>,
-    /// The algorithm being chosen for a secret key, and whether the file
-    /// browser is choosing a file to read one from.
-    secret_choice: Option<secret_entry::Chooser>,
-    importing_secret: bool,
-    /// The file name being typed for a secret key export.
-    secret_export: Option<secret_entry::SecretExport>,
+    /// The active modal workflow, if any.
+    modal: Option<Box<Modal>>,
     /// The result of the last edit or save, and whether it failed. Cleared
     /// on the next key.
     message: Option<(String, bool)>,
@@ -256,6 +250,159 @@ enum Step {
 }
 
 impl App {
+    pub(crate) fn set_modal(&mut self, modal: Modal) {
+        self.modal = Some(Box::new(modal));
+    }
+
+    pub(crate) fn take_modal(&mut self) -> Option<Modal> {
+        self.modal.take().map(|modal| *modal)
+    }
+}
+
+#[cfg(test)]
+impl App {
+    fn file_picker(&self) -> Option<&FilePicker> {
+        match self.modal.as_deref() {
+            Some(Modal::FilePicker(picker, _)) => Some(picker),
+            _ => None,
+        }
+    }
+
+    fn picker_purpose(&self) -> Option<&PickerPurpose> {
+        match self.modal.as_deref() {
+            Some(Modal::FilePicker(_, purpose)) => Some(purpose),
+            _ => None,
+        }
+    }
+
+    fn password_prompt(&self) -> Option<&PasswordPrompt> {
+        match self.modal.as_deref() {
+            Some(Modal::PasswordPrompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    fn entry_details(&self) -> Option<&entry_details::EntryDetails> {
+        match self.modal.as_deref() {
+            Some(Modal::EntryDetails(details)) => Some(details),
+            _ => None,
+        }
+    }
+
+    fn save_as(&self) -> Option<&save::SaveAsPrompt> {
+        match self.modal.as_deref() {
+            Some(Modal::SaveAs(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    fn alias_prompt(&self) -> Option<&editing::AliasPrompt> {
+        match self.modal.as_deref() {
+            Some(Modal::AliasPrompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    fn new_password(&self) -> Option<&new_password::NewPasswordPrompt> {
+        match self.modal.as_deref() {
+            Some(Modal::NewPassword(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    fn copying(&self) -> Option<&copy_entries::Selection> {
+        match self.modal.as_deref() {
+            Some(Modal::Copying(selection)) => Some(selection),
+            _ => None,
+        }
+    }
+
+    fn key_unlock(&self) -> Option<&key_unlock::KeyUnlock> {
+        match self.modal.as_deref() {
+            Some(Modal::KeyUnlock(unlock)) => Some(unlock),
+            _ => None,
+        }
+    }
+
+    fn key_export(&self) -> Option<&key_export::KeyExport> {
+        match self.modal.as_deref() {
+            Some(Modal::KeyExport(export)) => Some(export),
+            _ => None,
+        }
+    }
+
+    fn import_password(&self) -> Option<&key_import::LockedImport> {
+        match self.modal.as_deref() {
+            Some(Modal::ImportPassword(import)) => Some(import),
+            _ => None,
+        }
+    }
+
+    fn generating(&self) -> Option<&certificate_form::Form> {
+        match self.modal.as_deref() {
+            Some(Modal::Generating(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    fn generation(&self) -> Option<&generate::Job> {
+        match self.modal.as_deref() {
+            Some(Modal::Generation(job)) => Some(job),
+            _ => None,
+        }
+    }
+
+    fn chain_menu(&self) -> Option<usize> {
+        match self.modal.as_deref() {
+            Some(Modal::ChainMenu(index)) => Some(*index),
+            _ => None,
+        }
+    }
+
+    fn requesting(&self) -> Option<&new_request::NewRequest> {
+        match self.modal.as_deref() {
+            Some(Modal::Requesting(request)) => Some(request),
+            _ => None,
+        }
+    }
+
+    fn sign_menu(&self) -> Option<(usize, Option<&'static str>)> {
+        match self.modal.as_deref() {
+            Some(Modal::SignMenu(index, warning)) => Some((*index, *warning)),
+            _ => None,
+        }
+    }
+
+    fn signing(&self) -> Option<&sign::Signing> {
+        match self.modal.as_deref() {
+            Some(Modal::Signing(signing)) => Some(signing),
+            _ => None,
+        }
+    }
+
+    fn revoking(&self) -> Option<&sign::Revoking> {
+        match self.modal.as_deref() {
+            Some(Modal::Revoking(revoking)) => Some(revoking),
+            _ => None,
+        }
+    }
+
+    fn secret_choice(&self) -> Option<&secret_entry::Chooser> {
+        match self.modal.as_deref() {
+            Some(Modal::SecretChoice(chooser)) => Some(chooser),
+            _ => None,
+        }
+    }
+
+    fn secret_export(&self) -> Option<&secret_entry::SecretExport> {
+        match self.modal.as_deref() {
+            Some(Modal::SecretExport(export)) => Some(export),
+            _ => None,
+        }
+    }
+}
+
+impl App {
     fn handle_key(&mut self, key: KeyEvent) -> bool {
         if key.kind != KeyEventKind::Press {
             return false;
@@ -269,7 +416,7 @@ impl App {
             return true;
         }
         // While a key pair is generated, only Esc does anything: it cancels.
-        if self.generation.is_some() {
+        if matches!(self.modal.as_deref(), Some(Modal::Generation(_))) {
             if key.code == KeyCode::Esc {
                 self.cancel_generation();
             }
@@ -285,82 +432,63 @@ impl App {
             return self.quit();
         }
 
-        if self.password_prompt.is_some() {
-            self.handle_password(key);
-        } else if let Some(picker) = &mut self.file_picker {
-            if key.code == KeyCode::Esc {
-                if !picker.clear_filter() {
-                    self.file_picker = None;
-                    self.importing = false;
-                    self.reply = None;
-                    self.appending = None;
-                    self.signing_request = None;
-                    self.importing_secret = false;
-                    self.cancel_key_import();
-                }
-            } else if let Some(path) = picker.handle_key(key) {
-                self.file_picker = None;
-                if let Some(index) = self.reply.take() {
-                    self.import_reply(index, &path);
-                } else if let Some(index) = self.appending.take() {
-                    self.append_to_chain(index, &path);
-                } else if let Some(index) = self.signing_request.take() {
-                    self.sign_request_file(index, &path);
-                } else if std::mem::take(&mut self.importing_secret) {
-                    self.import_secret_file(&path);
-                } else if std::mem::take(&mut self.importing) {
-                    self.import_file(&path);
-                } else {
-                    self.open_file(path);
+        match self.modal.as_deref_mut() {
+            Some(Modal::PasswordPrompt(_)) => self.handle_password(key),
+            Some(Modal::FilePicker(picker, _)) => {
+                if key.code == KeyCode::Esc {
+                    if !picker.clear_filter() {
+                        self.modal = None;
+                    }
+                } else if let Some(path) = picker.handle_key(key)
+                    && let Some(Modal::FilePicker(_, purpose)) = self.take_modal()
+                {
+                    match purpose {
+                        PickerPurpose::Open => self.open_file(path),
+                        PickerPurpose::Import => self.import_file(&path, None),
+                        PickerPurpose::ImportCertificates(key) => {
+                            self.import_file(&path, Some(key));
+                        }
+                        PickerPurpose::Reply(index) => self.import_reply(index, &path),
+                        PickerPurpose::AppendChain(index) => self.append_to_chain(index, &path),
+                        PickerPurpose::SignRequest(index) => self.sign_request_file(index, &path),
+                        PickerPurpose::ImportSecret => self.import_secret_file(&path),
+                    }
                 }
             }
-        } else if let Some(details) = &mut self.entry_details {
-            if details.handle_event(key) {
-                self.entry_details = None;
+            Some(Modal::EntryDetails(details)) => {
+                if details.handle_event(key) {
+                    self.modal = None;
+                }
             }
-        } else if self.key_unlock.is_some() {
-            self.handle_key_unlock(key);
-        } else if self.copying.is_some() {
-            self.handle_selection(key);
-        } else if self.key_export.is_some() {
-            self.handle_key_export(key);
-        } else if self.secret_export.is_some() {
-            self.handle_secret_export(key);
-        } else if self.secret_choice.is_some() {
-            self.handle_secret_choice(key);
-        } else if self.unlocking_import() {
-            self.handle_import_password(key);
-        } else if self.alias_prompt.is_some() {
-            self.handle_alias(key);
-        } else if self.chain_menu.is_some() {
-            self.handle_chain(key);
-        } else if self.sign_menu.is_some() {
-            self.handle_sign_menu(key);
-        } else if self.signing.is_some() {
-            self.handle_signing(key);
-        } else if self.revoking.is_some() {
-            self.handle_revoking(key);
-        } else if self.generating.is_some() {
-            self.handle_generate(key);
-        } else if self.requesting.is_some() {
-            self.handle_request(key);
-        } else if self.new_password.is_some() {
-            self.handle_new_password(key);
-        } else if let Some(prompt) = &mut self.save_as {
-            let creating = prompt.creating;
-            match prompt.handle_key(key) {
-                save::Outcome::Editing => {}
-                save::Outcome::Cancelled => self.save_as = None,
-                save::Outcome::Save(path) if creating => self.password_new_keystore(path),
-                save::Outcome::Save(path) => self.save_new(path),
+            Some(Modal::KeyUnlock(_)) => self.handle_key_unlock(key),
+            Some(Modal::Copying(_)) => self.handle_selection(key),
+            Some(Modal::KeyExport(_)) => self.handle_key_export(key),
+            Some(Modal::SecretExport(_)) => self.handle_secret_export(key),
+            Some(Modal::SecretChoice(_)) => self.handle_secret_choice(key),
+            Some(Modal::ImportPassword(_)) => self.handle_import_password(key),
+            Some(Modal::AliasPrompt(_)) => self.handle_alias(key),
+            Some(Modal::ChainMenu(_)) => self.handle_chain(key),
+            Some(Modal::SignMenu(..)) => self.handle_sign_menu(key),
+            Some(Modal::Signing(_)) => self.handle_signing(key),
+            Some(Modal::Revoking(_)) => self.handle_revoking(key),
+            Some(Modal::Generating(_)) => self.handle_generate(key),
+            Some(Modal::Requesting(_)) => self.handle_request(key),
+            Some(Modal::NewPassword(_)) => self.handle_new_password(key),
+            Some(Modal::SaveAs(prompt)) => {
+                let creating = prompt.creating;
+                match prompt.handle_key(key) {
+                    save::Outcome::Editing => {}
+                    save::Outcome::Cancelled => self.modal = None,
+                    save::Outcome::Save(path) if creating => self.password_new_keystore(path),
+                    save::Outcome::Save(path) => self.save_new(path),
+                }
             }
-        } else if self.editing_filter {
-            self.handle_filter(key);
-        } else {
-            match key.code {
+            Some(Modal::Generation(_)) => {}
+            None if self.editing_filter => self.handle_filter(key),
+            None => match key.code {
                 KeyCode::Enter => self.show_selected_details(),
                 KeyCode::Char('o') if self.modified => self.confirm = Some(Confirm::Open),
-                KeyCode::Char('o') => self.open_picker(),
+                KeyCode::Char('o') => self.open_picker_for(PickerPurpose::Open),
                 KeyCode::Delete => self.ask_delete(),
                 KeyCode::Char('d') if is_text_input(key.modifiers) => self.ask_delete(),
                 KeyCode::Char('n') if is_text_input(key.modifiers) => self.ask_new_keystore(),
@@ -380,7 +508,7 @@ impl App {
                     if self.editable()
                         && let Some(path) = &self.keystore_path
                     {
-                        self.save_as = Some(save::SaveAsPrompt::new(path));
+                        self.set_modal(Modal::SaveAs(save::SaveAsPrompt::new(path)));
                     }
                 }
                 KeyCode::Char('/') if !self.entries.is_empty() => self.editing_filter = true,
@@ -392,7 +520,7 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => self.move_entry_selection(Step::Next),
                 KeyCode::Up | KeyCode::Char('k') => self.move_entry_selection(Step::Previous),
                 _ => {}
-            }
+            },
         }
 
         false
@@ -419,7 +547,7 @@ impl App {
     fn confirmed(&mut self, confirm: Confirm) -> bool {
         match confirm {
             Confirm::Quit => return true,
-            Confirm::Open => self.open_picker(),
+            Confirm::Open => self.open_picker_for(PickerPurpose::Open),
             Confirm::New => self.name_new_keystore(),
             Confirm::ExportPlain(path, index, legacy) => self.export_key(&path, index, "", legacy),
             Confirm::ExportLegacyEncrypted(path, index, password) => {
@@ -505,10 +633,15 @@ impl App {
             }
             match document.locked_keys_for_convert(&self.entries, format) {
                 Ok(locked) if !locked.is_empty() => {
-                    self.key_unlock =
-                        Some(key_unlock::KeyUnlock::for_convert(path, format, locked));
+                    if matches!(self.modal.as_deref(), Some(Modal::SaveAs(_)))
+                        && let Some(Modal::SaveAs(save_as)) = self.take_modal()
+                    {
+                        self.set_modal(Modal::KeyUnlock(key_unlock::KeyUnlock::for_convert(
+                            save_as, path, format, locked,
+                        )));
+                    }
                 }
-                Ok(_) => self.finish_converted(path, format, &[]),
+                Ok(_) => self.finish_converted(None, path, format, &[]),
                 Err(error) => self.message = Some((error, true)),
             }
             return;
@@ -516,31 +649,42 @@ impl App {
         let saved = document
             .save_new(&path, &self.entries)
             .map(|()| String::new());
-        self.record_saved_new(path, saved);
+        self.record_saved_new(None, path, saved);
     }
 
     /// Completes a keystore conversion using any unlocked `key_passwords`.
     pub(crate) fn finish_converted(
         &mut self,
+        save_as: Option<save::SaveAsPrompt>,
         path: PathBuf,
         format: save::Format,
         key_passwords: &[(usize, &str)],
     ) {
         let saved = self.save_converted(&path, format, key_passwords);
-        self.record_saved_new(path, saved);
+        self.record_saved_new(save_as, path, saved);
     }
 
-    fn record_saved_new(&mut self, path: PathBuf, saved: Result<String, String>) {
+    fn record_saved_new(
+        &mut self,
+        save_as: Option<save::SaveAsPrompt>,
+        path: PathBuf,
+        saved: Result<String, String>,
+    ) {
         self.message = Some(match saved {
             Ok(format) => {
                 let path = canonical_path::canonicalize(&path).unwrap_or(path);
                 let message = format!("Saved '{}'{format}.", path.display());
                 self.keystore_path = Some(path);
                 self.modified = false;
-                self.save_as = None;
+                self.modal = None;
                 (message, false)
             }
-            Err(error) => (error, true),
+            Err(error) => {
+                if let Some(save_as) = save_as {
+                    self.set_modal(Modal::SaveAs(save_as));
+                }
+                (error, true)
+            }
         });
     }
 
@@ -568,28 +712,14 @@ impl App {
 
     /// Whether letter keys are typed as text rather than used as shortcuts.
     fn typing(&self) -> bool {
-        self.password_prompt.is_some()
-            || self.file_picker.is_some()
-            || self.editing_filter
-            || self.save_as.is_some()
-            || self.alias_prompt.is_some()
-            || self.new_password.is_some()
-            || self.unlocking_import()
-            || self.key_unlock.is_some()
-            || self.key_export.is_some()
-            || self.secret_export.is_some()
-            || self.secret_choice.is_some()
-            || self.copying.is_some()
-            || self.generating.is_some()
-            || self.chain_menu.is_some()
-            || self.requesting.is_some()
-            || self.sign_menu.is_some()
-            || self.signing.is_some()
-            || self.revoking.is_some()
-            || self
-                .entry_details
-                .as_ref()
-                .is_some_and(entry_details::EntryDetails::exporting)
+        if self.editing_filter {
+            return true;
+        }
+        match self.modal.as_deref() {
+            None | Some(Modal::Generation(_)) => false,
+            Some(Modal::EntryDetails(details)) => details.exporting(),
+            Some(_) => true,
+        }
     }
 
     fn handle_filter(&mut self, key: KeyEvent) {
@@ -650,22 +780,25 @@ impl App {
 
     fn handle_password(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
-            self.password_prompt = None;
+            self.modal = None;
             self.error = None;
             return;
         }
-        let Some(prompt) = &mut self.password_prompt else {
+        let Some(Modal::PasswordPrompt(prompt)) = self.modal.as_deref_mut() else {
             return;
         };
         match key.code {
             KeyCode::Char(ch) if is_text_input(key.modifiers) => prompt.password.push(ch),
             KeyCode::Backspace => prompt.password.pop(),
             KeyCode::Enter => {
-                let PasswordPrompt {
+                let Some(Modal::PasswordPrompt(PasswordPrompt {
                     path,
                     keystore,
                     mut password,
-                } = self.password_prompt.take().unwrap();
+                })) = self.take_modal()
+                else {
+                    return;
+                };
                 let result = keystore.verify(&password.0);
                 password.clear();
                 match result {
@@ -675,11 +808,11 @@ impl App {
                     }
                     Err(failure) => {
                         let (keystore, _) = *failure;
-                        self.password_prompt = Some(PasswordPrompt {
+                        self.set_modal(Modal::PasswordPrompt(PasswordPrompt {
                             path,
                             keystore,
                             password,
-                        });
+                        }));
                         self.error = Some(
                             "Incorrect password or keystore integrity check failed. Try again or press Esc."
                                 .into(),
@@ -694,7 +827,10 @@ impl App {
     fn show_selected_details(&mut self) {
         if let Some(index) = self.selected_entry() {
             let path = self.keystore_path.as_deref().unwrap_or(Path::new(""));
-            self.entry_details = Some(entry_details::EntryDetails::new(&self.entries[index], path));
+            self.set_modal(Modal::EntryDetails(entry_details::EntryDetails::new(
+                &self.entries[index],
+                path,
+            )));
         }
     }
 
@@ -721,11 +857,11 @@ impl App {
             }
             Err(failure) => {
                 let (keystore, _) = *failure;
-                self.password_prompt = Some(PasswordPrompt {
+                self.set_modal(Modal::PasswordPrompt(PasswordPrompt {
                     path,
                     keystore,
                     password: Password::default(),
-                });
+                }));
             }
         }
     }
@@ -739,7 +875,6 @@ impl App {
         self.visible = entry_list::visible_entries(&self.entries, "", self.sort);
         self.entries_state =
             TableState::default().with_selected((!self.visible.is_empty()).then_some(0));
-        self.entry_details = None;
         self.startup_warning = None;
         self.error = None;
         self.warning = None;
@@ -747,27 +882,7 @@ impl App {
         self.document = None;
         self.modified = false;
         self.confirm = None;
-        self.save_as = None;
-        self.alias_prompt = None;
-        self.new_password = None;
-        self.importing = false;
-        self.key_import = None;
-        self.key_export = None;
-        self.secret_export = None;
-        self.secret_choice = None;
-        self.importing_secret = false;
-        self.copying = None;
-        self.key_unlock = None;
-        self.generating = None;
-        self.generation = None;
-        self.requesting = None;
-        self.reply = None;
-        self.chain_menu = None;
-        self.appending = None;
-        self.sign_menu = None;
-        self.signing_request = None;
-        self.signing = None;
-        self.revoking = None;
+        self.modal = None;
         self.message = None;
     }
 
@@ -787,7 +902,7 @@ impl App {
         self.document = opened.document;
     }
 
-    fn open_picker(&mut self) {
+    pub(crate) fn open_picker_for(&mut self, purpose: PickerPurpose) {
         let directory = self
             .keystore_path
             .as_deref()
@@ -795,7 +910,7 @@ impl App {
 
         match directory.and_then(|path| FilePicker::new(&path)) {
             Ok(picker) => {
-                self.file_picker = Some(picker);
+                self.set_modal(Modal::FilePicker(picker, purpose));
                 self.error = None;
             }
             Err(error) => self.error = Some(format!("Could not open file browser: {error}")),
@@ -804,14 +919,13 @@ impl App {
 
     fn draw(&mut self, frame: &mut Frame) {
         // A question is asked on the main view, even from the details.
-        if self.password_prompt.is_none()
-            && self.file_picker.is_none()
-            && self.confirm.is_none()
-            && let Some(details) = &mut self.entry_details
+        if self.confirm.is_none()
+            && let Some(Modal::EntryDetails(details)) = self.modal.as_deref_mut()
         {
             details.draw(frame);
             return;
         }
+        let showing_picker = matches!(self.modal.as_deref(), Some(Modal::FilePicker(..)));
         let [content, status, path_area, help] = {
             let shortcuts = self.shortcuts(frame.area().width);
             let areas = Layout::vertical([
@@ -821,13 +935,13 @@ impl App {
                 Constraint::Length(shortcuts.len() as u16),
             ])
             .areas(frame.area());
-            if self.file_picker.is_none() {
+            if !showing_picker {
                 frame.render_widget(Paragraph::new(shortcuts), areas[3]);
             }
             areas
         };
 
-        if let Some(prompt) = &self.password_prompt {
+        if let Some(Modal::PasswordPrompt(prompt)) = self.modal.as_deref() {
             let masked = "*".repeat(prompt.password.0.chars().count());
             frame.render_widget(
                 Paragraph::new(format!(
@@ -982,7 +1096,7 @@ impl App {
                 status,
             );
         } else if let Some(warning) = self.startup_warning.as_deref().or(self.warning)
-            && self.file_picker.is_none()
+            && !showing_picker
         {
             frame.render_widget(
                 Paragraph::new(warning)
@@ -992,84 +1106,82 @@ impl App {
             );
         }
         // The password prompt shows the file being opened, not the one already open.
-        let path = match &self.password_prompt {
-            Some(prompt) => Some(&prompt.path),
-            None => self.keystore_path.as_ref(),
+        let path = match self.modal.as_deref() {
+            Some(Modal::PasswordPrompt(prompt)) => Some(&prompt.path),
+            _ => self.keystore_path.as_ref(),
         };
         if let Some(path) = path {
             frame.render_widget(path_bar::line(path), path_area);
         }
-        if let Some(picker) = &mut self.file_picker {
-            if let Some(index) = self.reply {
-                let title = format!(" CA reply for '{}' ", self.entries[index].alias);
-                picker.draw_titled(frame, &title);
-            } else if let Some(index) = self.appending {
-                let alias = &self.entries[index].alias;
-                let title = format!(" Certificate to append to the chain of '{alias}' ");
-                picker.draw_titled(frame, &title);
-            } else if let Some(index) = self.signing_request {
-                let alias = &self.entries[index].alias;
-                let title = format!(" Certificate request to sign with '{alias}' ");
-                picker.draw_titled(frame, &title);
-            } else if self.importing_secret {
-                picker.draw_titled(frame, " Secret key file, as bytes or hex digits ");
-            } else if self.key_import.is_some() {
-                picker.draw_titled(frame, " Certificate file of the imported key ");
-            } else if self.importing {
-                picker.draw_titled(frame, " Import certificate or key pair from file ");
-            } else {
-                picker.draw(frame);
+        let form_area = Rect {
+            height: frame.area().height.saturating_sub(help.height),
+            ..frame.area()
+        };
+        match self.modal.as_deref_mut() {
+            Some(Modal::FilePicker(picker, purpose)) => match purpose {
+                PickerPurpose::Reply(index) => {
+                    let title = format!(" CA reply for '{}' ", self.entries[*index].alias);
+                    picker.draw_titled(frame, &title);
+                }
+                PickerPurpose::AppendChain(index) => {
+                    let alias = &self.entries[*index].alias;
+                    let title = format!(" Certificate to append to the chain of '{alias}' ");
+                    picker.draw_titled(frame, &title);
+                }
+                PickerPurpose::SignRequest(index) => {
+                    let alias = &self.entries[*index].alias;
+                    let title = format!(" Certificate request to sign with '{alias}' ");
+                    picker.draw_titled(frame, &title);
+                }
+                PickerPurpose::ImportSecret => {
+                    picker.draw_titled(frame, " Secret key file, as bytes or hex digits ");
+                }
+                PickerPurpose::ImportCertificates(_) => {
+                    picker.draw_titled(frame, " Certificate file of the imported key ");
+                }
+                PickerPurpose::Import => {
+                    picker.draw_titled(frame, " Import certificate or key pair from file ");
+                }
+                PickerPurpose::Open => picker.draw(frame),
+            },
+            Some(Modal::Copying(selection)) => {
+                let error = self.message.as_ref().map(|(message, _)| message.as_str());
+                selection.draw(frame, error);
             }
-        } else if let Some(selection) = &mut self.copying {
-            let error = self.message.as_ref().map(|(message, _)| message.as_str());
-            selection.draw(frame, error);
-        } else if let Some(form) = self.generating.as_ref().or(self
-            .requesting
-            .as_ref()
-            .filter(|request| request.naming.is_none())
-            .map(|request| &request.form))
-        {
-            let form_area = Rect {
-                height: frame.area().height.saturating_sub(help.height),
-                ..frame.area()
-            };
-            form.draw(frame, form_area);
-        } else if let Some(signing) = self.signing.as_ref().filter(|s| s.naming.is_none()) {
-            let form_area = Rect {
-                height: frame.area().height.saturating_sub(help.height),
-                ..frame.area()
-            };
-            signing.form.draw(frame, form_area);
-        } else if let Some(revoking) = self.revoking.as_ref().filter(|r| r.naming.is_none()) {
-            let form_area = Rect {
-                height: frame.area().height.saturating_sub(help.height),
-                ..frame.area()
-            };
-            revoking.form.draw(frame, form_area);
-        }
-        if let Some(job) = &self.generation {
-            job.draw(frame);
+            Some(Modal::Generating(form)) => form.draw(frame, form_area),
+            Some(Modal::Requesting(request)) if request.naming.is_none() => {
+                request.form.draw(frame, form_area);
+            }
+            Some(Modal::Signing(signing)) if signing.naming.is_none() => {
+                signing.form.draw(frame, form_area);
+            }
+            Some(Modal::Revoking(revoking)) if revoking.naming.is_none() => {
+                revoking.form.draw(frame, form_area);
+            }
+            Some(Modal::Generation(job)) => job.draw(frame),
+            _ => {}
         }
     }
 
     /// The bottom lines: the shortcuts, or the "save as" name being typed.
     fn shortcuts(&self, width: u16) -> Vec<Line<'_>> {
         const LIST: &str = "o Open file | Enter Details | Up/Down j/k Scroll | / Filter | s Sort | q / Esc / Ctrl+C Quit";
-        if self.generation.is_some() {
-            vec![generate::SHORTCUTS.into()]
-        } else if self.password_prompt.is_some() {
-            vec!["Enter Verify | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()]
-        } else if let Some(unlock) = &self.key_unlock {
-            let alias = unlock.current_alias(&self.entries);
-            vec![
-                Line::from(vec![
-                    format!("Password of key '{alias}': ").bold(),
-                    format!("{}_", "*".repeat(unlock.current.0.chars().count())).into(),
-                ]),
-                "Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if let Some(prompt) = &self.save_as {
-            vec![
+        match self.modal.as_deref() {
+            Some(Modal::Generation(_)) => vec![generate::SHORTCUTS.into()],
+            Some(Modal::PasswordPrompt(_)) => {
+                vec!["Enter Verify | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()]
+            }
+            Some(Modal::KeyUnlock(unlock)) => {
+                let alias = unlock.current_alias(&self.entries);
+                vec![
+                    Line::from(vec![
+                        format!("Password of key '{alias}': ").bold(),
+                        format!("{}_", "*".repeat(unlock.current.0.chars().count())).into(),
+                    ]),
+                    "Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into(),
+                ]
+            }
+            Some(Modal::SaveAs(prompt)) => vec![
                 path_input::line(
                     if prompt.creating {
                         "New keystore file (.jks, .jceks, or .p12): ".bold()
@@ -1084,171 +1196,177 @@ impl App {
                 } else {
                     "A .jks, .jceks, or .p12 name converts | Enter Save | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into()
                 },
-            ]
-        } else if let Some(prompt) = &self.new_password {
-            use new_password::Purpose;
-            let alias = |index: &usize| self.entries[*index].alias.as_str();
-            let label = match (&prompt.purpose, prompt.repeating()) {
-                (_, true) => "Type the password again: ".into(),
-                (Purpose::Create(_), false) => "Password for the new keystore: ".into(),
-                (Purpose::Change, false) => "New keystore password: ".into(),
-                (Purpose::KeyCurrent(index), false) => {
-                    format!("Current password of key '{}': ", alias(index))
-                }
-                (Purpose::KeyChange(index, _), false) => {
-                    format!("New password for key '{}': ", alias(index))
-                }
-                (Purpose::Export(..), false) => "Password for the exported key: ".into(),
-            };
-            let plain = matches!(&prompt.purpose, Purpose::Export(path, _, _)
-                if key_export::Format::from_name(path) != key_export::Format::Pkcs12);
-            vec![
-                Line::from(vec![
-                    label.bold(),
-                    format!("{}_", "*".repeat(prompt.current.0.chars().count())).into(),
-                ]),
-                if plain {
-                    "Empty: unencrypted | Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()
+            ],
+            Some(Modal::NewPassword(prompt)) => {
+                use new_password::Purpose;
+                let alias = |index: &usize| self.entries[*index].alias.as_str();
+                let label = match (&prompt.purpose, prompt.repeating()) {
+                    (_, true) => "Type the password again: ".into(),
+                    (Purpose::Create(_), false) => "Password for the new keystore: ".into(),
+                    (Purpose::Change, false) => "New keystore password: ".into(),
+                    (Purpose::KeyCurrent(index), false) => {
+                        format!("Current password of key '{}': ", alias(index))
+                    }
+                    (Purpose::KeyChange(index, _), false) => {
+                        format!("New password for key '{}': ", alias(index))
+                    }
+                    (Purpose::Export(..), false) => "Password for the exported key: ".into(),
+                };
+                let plain = matches!(&prompt.purpose, Purpose::Export(path, _, _)
+                    if key_export::Format::from_name(path) != key_export::Format::Pkcs12);
+                vec![
+                    Line::from(vec![
+                        label.bold(),
+                        format!("{}_", "*".repeat(prompt.current.0.chars().count())).into(),
+                    ]),
+                    if plain {
+                        "Empty: unencrypted | Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()
+                    } else {
+                        "Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()
+                    },
+                ]
+            }
+            Some(Modal::KeyExport(export)) => {
+                let prompt_label = if export.use_legacy() {
+                    "Export key to (OpenSSL): "
                 } else {
-                    "Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into()
-                },
-            ]
-        } else if let Some(export) = &self.key_export {
-            let prompt_label = if export.use_legacy() {
-                "Export key to (OpenSSL): "
-            } else {
-                "Export key to: "
-            };
-            let hints = if export.use_legacy() {
-                ".pem Key+certs | .key Key only | Tab PKCS #8 | Enter Next | Ctrl+U Clear | Esc Cancel"
-            } else if export.can_toggle_legacy() {
-                ".p12 Keystore | .pem Key+certs | .key .p8 Key only | Tab OpenSSL | Enter Next | Ctrl+U Clear | Esc Cancel"
-            } else {
-                ".p12 Keystore | .pem Key and certificates | .key .p8 Key only | Enter Next | Ctrl+U Clear | Esc Cancel"
-            };
-            vec![
-                path_input::line(prompt_label.bold(), &export.prompt.path, width),
-                hints.into(),
-            ]
-        } else if let Some(export) = &self.secret_export {
-            vec![
+                    "Export key to: "
+                };
+                let hints = if export.use_legacy() {
+                    ".pem Key+certs | .key Key only | Tab PKCS #8 | Enter Next | Ctrl+U Clear | Esc Cancel"
+                } else if export.can_toggle_legacy() {
+                    ".p12 Keystore | .pem Key+certs | .key .p8 Key only | Tab OpenSSL | Enter Next | Ctrl+U Clear | Esc Cancel"
+                } else {
+                    ".p12 Keystore | .pem Key and certificates | .key .p8 Key only | Enter Next | Ctrl+U Clear | Esc Cancel"
+                };
+                vec![
+                    path_input::line(prompt_label.bold(), &export.prompt.path, width),
+                    hints.into(),
+                ]
+            }
+            Some(Modal::SecretExport(export)) => vec![
                 path_input::line("Export secret key to: ".bold(), &export.prompt.path, width),
                 ".hex .txt Hex digits | any other name The key's bytes | Enter Next | Ctrl+U Clear | Esc Cancel".into(),
-            ]
-        } else if let Some(chooser) = &self.secret_choice {
-            let (subject, choice) = chooser.labels();
-            vec![
-                Line::from(vec![subject.bold(), choice.into()]),
-                if chooser.generating() {
-                    "Left/Right Change | Enter Next | i Import from file | Esc Cancel | Ctrl+C Quit"
-                        .into()
-                } else {
-                    "Left/Right Change | Enter Next | Esc Cancel | Ctrl+C Quit".into()
-                },
-            ]
-        } else if let Some((file, password)) = self
-            .key_import
-            .as_ref()
-            .and_then(|import| import.password())
-        {
-            vec![
+            ],
+            Some(Modal::SecretChoice(chooser)) => {
+                let (subject, choice) = chooser.labels();
+                vec![
+                    Line::from(vec![subject.bold(), choice.into()]),
+                    if chooser.generating() {
+                        "Left/Right Change | Enter Next | i Import from file | Esc Cancel | Ctrl+C Quit"
+                            .into()
+                    } else {
+                        "Left/Right Change | Enter Next | Esc Cancel | Ctrl+C Quit".into()
+                    },
+                ]
+            }
+            Some(Modal::ImportPassword(import)) => vec![
                 Line::from(vec![
-                    format!("Password of '{file}': ").bold(),
-                    format!("{}_", "*".repeat(password.chars().count())).into(),
+                    format!("Password of '{}': ", import.file).bold(),
+                    format!("{}_", "*".repeat(import.password.0.chars().count())).into(),
                 ]),
                 "Enter Confirm | Backspace Delete | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if let Some(prompt) = &self.alias_prompt {
-            let label = match prompt.action {
-                editing::Action::Rename(index) => {
-                    format!("New alias for '{}': ", self.entries[index].alias)
-                }
-                editing::Action::Import(_) => "Alias for the imported certificate: ".into(),
-                editing::Action::ImportKey(..) => "Alias for the imported key pair: ".into(),
-                editing::Action::Generate(_) => "Alias for the generated key pair: ".into(),
-                editing::Action::GenerateSecret(_) => "Alias for the generated secret key: ".into(),
-                editing::Action::ImportSecret(_) => "Alias for the imported secret key: ".into(),
-            };
-            let label = Span::raw(label).bold();
-            let room = usize::from(width)
-                .saturating_sub(label.width())
-                .saturating_sub(1);
-            let shown = path_input::tail_fit(&prompt.alias, room);
-            vec![
-                Line::from(vec![label, format!("{shown}_").into()]),
-                "Enter Confirm | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if let Some((_, prompt)) = self
-            .requesting
-            .as_ref()
-            .and_then(|request| request.naming.as_ref())
-        {
-            vec![
-                path_input::line("Save certificate request as: ".bold(), &prompt.path, width),
-                "A .der name saves DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
-            ]
-        } else if let Some(index) = self.chain_menu {
-            let entry = &self.entries[index];
-            let chain = match entry.certificates().len() {
-                1 => "1 certificate".into(),
-                count => format!("{count} certificates"),
-            };
-            vec![
-                Line::from(vec![
-                    format!("Chain of '{}': ", entry.alias).bold(),
-                    chain.into(),
-                ]),
-                "a Append from file | x Remove last | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if let Some((index, warning)) = self.sign_menu {
-            let mut title = vec![format!("Sign with '{}': ", self.entries[index].alias).bold()];
-            if let Some(warning) = warning {
-                title.push(format!("Warning: {warning}.").yellow());
+            ],
+            Some(Modal::AliasPrompt(prompt)) => {
+                let label = match prompt.action {
+                    editing::Action::Rename(index) => {
+                        format!("New alias for '{}': ", self.entries[index].alias)
+                    }
+                    editing::Action::Import(_) => "Alias for the imported certificate: ".into(),
+                    editing::Action::ImportKey(..) => "Alias for the imported key pair: ".into(),
+                    editing::Action::Generate(_) => "Alias for the generated key pair: ".into(),
+                    editing::Action::GenerateSecret(_) => {
+                        "Alias for the generated secret key: ".into()
+                    }
+                    editing::Action::ImportSecret(_) => {
+                        "Alias for the imported secret key: ".into()
+                    }
+                };
+                let label = Span::raw(label).bold();
+                let room = usize::from(width)
+                    .saturating_sub(label.width())
+                    .saturating_sub(1);
+                let shown = path_input::tail_fit(&prompt.alias, room);
+                vec![
+                    Line::from(vec![label, format!("{shown}_").into()]),
+                    "Enter Confirm | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
+                ]
             }
-            vec![
-                Line::from(title),
-                "r Request file | g New key pair | l Revocation list | Esc Cancel | Ctrl+C Quit"
-                    .into(),
-            ]
-        } else if let Some((_, _, prompt)) = self
-            .signing
-            .as_ref()
-            .and_then(|signing| signing.naming.as_ref())
-        {
-            vec![
-                path_input::line("Save certificate as: ".bold(), &prompt.path, width),
-                "A .p7b/.p7c name saves PKCS#7, .der DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
-            ]
-        } else if let Some((_, prompt)) = self
-            .revoking
-            .as_ref()
-            .and_then(|revoking| revoking.naming.as_ref())
-        {
-            vec![
-                path_input::line("Save revocation list as: ".bold(), &prompt.path, width),
-                "A .der name saves DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
-            ]
-        } else if self.revoking.is_some() {
-            vec!["Up/Down Tab Field | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into()]
-        } else if self.signing.is_some() {
-            vec![
-                "Up/Down Tab Field | Left/Right Space Change | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if self.generating.is_some() || self.requesting.is_some() {
-            vec![
+            Some(Modal::Requesting(request)) => match &request.naming {
+                Some((_, prompt)) => vec![
+                    path_input::line("Save certificate request as: ".bold(), &prompt.path, width),
+                    "A .der name saves DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
+                ],
+                None => vec![
+                    "Up/Down Tab Field | Left/Right Change | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
+                ],
+            },
+            Some(Modal::ChainMenu(index)) => {
+                let entry = &self.entries[*index];
+                let chain = match entry.certificates().len() {
+                    1 => "1 certificate".into(),
+                    count => format!("{count} certificates"),
+                };
+                vec![
+                    Line::from(vec![
+                        format!("Chain of '{}': ", entry.alias).bold(),
+                        chain.into(),
+                    ]),
+                    "a Append from file | x Remove last | Esc Cancel | Ctrl+C Quit".into(),
+                ]
+            }
+            Some(Modal::SignMenu(index, warning)) => {
+                let mut title =
+                    vec![format!("Sign with '{}': ", self.entries[*index].alias).bold()];
+                if let Some(warning) = warning {
+                    title.push(format!("Warning: {warning}.").yellow());
+                }
+                vec![
+                    Line::from(title),
+                    "r Request file | g New key pair | l Revocation list | Esc Cancel | Ctrl+C Quit"
+                        .into(),
+                ]
+            }
+            Some(Modal::Signing(signing)) => match &signing.naming {
+                Some((_, _, prompt)) => vec![
+                    path_input::line("Save certificate as: ".bold(), &prompt.path, width),
+                    "A .p7b/.p7c name saves PKCS#7, .der DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
+                ],
+                None => vec![
+                    "Up/Down Tab Field | Left/Right Space Change | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
+                ],
+            },
+            Some(Modal::Revoking(revoking)) => match &revoking.naming {
+                Some((_, prompt)) => vec![
+                    path_input::line("Save revocation list as: ".bold(), &prompt.path, width),
+                    "A .der name saves DER, any other PEM | Enter Save | Ctrl+U Clear | Esc Back | Ctrl+C Quit".into(),
+                ],
+                None => vec![
+                    "Up/Down Tab Field | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit"
+                        .into(),
+                ],
+            },
+            Some(Modal::Generating(_)) => vec![
                 "Up/Down Tab Field | Left/Right Change | Enter Next | Ctrl+U Clear | Esc Cancel | Ctrl+C Quit".into(),
-            ]
-        } else if self.editing_filter {
-            vec!["Type to filter | Enter Apply | Esc Clear | Up/Down Scroll | Ctrl+C Quit".into()]
-        } else if self.document.is_some() && self.file_picker.is_none() {
-            vec![
-                "Keystore: n New | g Generate | G Secret key | i Import | w Save | W Save as | p Password".into(),
-                "Entry: e Export | c Request | R CA reply | C Chain | S Sign | r Rename | d Delete | P Key password"
-                    .into(),
-                LIST.into(),
-            ]
-        } else {
-            vec![LIST.into()]
+            ],
+            Some(Modal::FilePicker(..)) => vec![LIST.into()],
+            Some(Modal::EntryDetails(_) | Modal::Copying(_)) | None => {
+                if self.editing_filter {
+                    vec![
+                        "Type to filter | Enter Apply | Esc Clear | Up/Down Scroll | Ctrl+C Quit"
+                            .into(),
+                    ]
+                } else if self.document.is_some() {
+                    vec![
+                        "Keystore: n New | g Generate | G Secret key | i Import | w Save | W Save as | p Password".into(),
+                        "Entry: e Export | c Request | R CA reply | C Chain | S Sign | r Rename | d Delete | P Key password"
+                            .into(),
+                        LIST.into(),
+                    ]
+                } else {
+                    vec![LIST.into()]
+                }
+            }
         }
     }
 
@@ -1444,7 +1562,11 @@ fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<()> {
         // Periodically redraw so a missed resize notification cannot leave
         // the layout stale until the next key press, and more often while
         // a key pair is generated, to animate its modal.
-        let wait = if app.generation.is_some() { 100 } else { 250 };
+        let wait = if matches!(app.modal.as_deref(), Some(Modal::Generation(_))) {
+            100
+        } else {
+            250
+        };
         if event::poll(std::time::Duration::from_millis(wait))?
             && let Event::Key(key) = event::read()?
             && app.handle_key(key)

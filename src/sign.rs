@@ -10,7 +10,7 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
-    App, MAX_KEYSTORE_SIZE,
+    App, MAX_KEYSTORE_SIZE, Modal, PickerPurpose,
     certificate::{self, signature},
     certificate_file, certificate_form, certificate_request,
     crl_form::{self, CrlForm},
@@ -151,7 +151,7 @@ impl App {
                 })
         };
         match usable {
-            Ok(warning) => self.sign_menu = Some((index, warning)),
+            Ok(warning) => self.set_modal(Modal::SignMenu(index, warning)),
             Err(error) => self.message = Some((error, true)),
         }
     }
@@ -160,35 +160,34 @@ impl App {
     /// new key pair to sign, `l` that of a revocation list, and `Esc` signs
     /// nothing.
     pub(crate) fn handle_sign_menu(&mut self, key: KeyEvent) {
-        let Some((index, _)) = self.sign_menu else {
+        let Some(&Modal::SignMenu(index, _)) = self.modal.as_deref() else {
             return;
         };
         match key.code {
-            KeyCode::Esc => self.sign_menu = None,
+            KeyCode::Esc => self.modal = None,
             KeyCode::Char('r') if crate::is_text_input(key.modifiers) => {
-                self.sign_menu = None;
-                self.open_picker();
-                self.signing_request = self.file_picker.is_some().then_some(index);
+                self.modal = None;
+                self.open_picker_for(PickerPurpose::SignRequest(index));
             }
             KeyCode::Char('g') if crate::is_text_input(key.modifiers) => {
-                self.sign_menu = None;
                 let title = format!(
                     " Generate key pair signed by '{}' ",
                     self.entries[index].alias
                 );
-                self.generating = Some(certificate_form::Form::signed_by(title, index));
+                self.set_modal(Modal::Generating(certificate_form::Form::signed_by(
+                    title, index,
+                )));
             }
             KeyCode::Char('l') if crate::is_text_input(key.modifiers) => {
-                self.sign_menu = None;
                 let title = format!(
                     " Revocation list signed by '{}' ",
                     self.entries[index].alias
                 );
-                self.revoking = Some(Revoking {
+                self.set_modal(Modal::Revoking(Revoking {
                     signer: index,
                     form: CrlForm::new(title, now()),
                     naming: None,
-                });
+                }));
             }
             _ => {}
         }
@@ -197,13 +196,13 @@ impl App {
     /// Fills in the form, then types the revocation list's file name and
     /// writes it.
     pub(crate) fn handle_revoking(&mut self, key: KeyEvent) {
-        let Some(revoking) = &mut self.revoking else {
+        let Some(Modal::Revoking(revoking)) = self.modal.as_deref_mut() else {
             return;
         };
         let Some((_, prompt)) = &mut revoking.naming else {
             match revoking.form.handle_key(key) {
                 crl_form::Outcome::Editing => {}
-                crl_form::Outcome::Cancelled => self.revoking = None,
+                crl_form::Outcome::Cancelled => self.modal = None,
                 crl_form::Outcome::Submitted(list) => {
                     let directory = self
                         .keystore_path
@@ -222,12 +221,12 @@ impl App {
             // Back to the form, as it was filled in.
             export::Outcome::Cancelled => revoking.naming = None,
             export::Outcome::Save(path) => {
-                if let Some(revoking) = self.revoking.take() {
+                if let Some(Modal::Revoking(revoking)) = self.take_modal() {
                     match self.write_revocation_list(&revoking, &path) {
                         Ok(message) => self.message = Some((message, false)),
                         Err(error) => {
                             self.message = Some((error, true));
-                            self.revoking = Some(revoking);
+                            self.set_modal(Modal::Revoking(revoking));
                         }
                     }
                 }
@@ -283,13 +282,13 @@ impl App {
             });
         match form {
             Ok((request, form)) => {
-                self.signing = Some(Signing {
+                self.set_modal(Modal::Signing(Signing {
                     signer,
                     file,
                     request,
                     form,
                     naming: None,
-                });
+                }));
             }
             Err(error) => self.message = Some((error, true)),
         }
@@ -298,13 +297,13 @@ impl App {
     /// Fills in the form, then types the certificate's file name and writes
     /// it.
     pub(crate) fn handle_signing(&mut self, key: KeyEvent) {
-        let Some(signing) = &mut self.signing else {
+        let Some(Modal::Signing(signing)) = self.modal.as_deref_mut() else {
             return;
         };
         let Some((_, _, prompt)) = &mut signing.naming else {
             match signing.form.handle_key(key) {
                 sign_form::Outcome::Editing => {}
-                sign_form::Outcome::Cancelled => self.signing = None,
+                sign_form::Outcome::Cancelled => self.modal = None,
                 sign_form::Outcome::Submitted(terms, with_chain) => {
                     let directory = self
                         .keystore_path
@@ -327,12 +326,12 @@ impl App {
             // Back to the form, as it was filled in.
             export::Outcome::Cancelled => signing.naming = None,
             export::Outcome::Save(path) => {
-                if let Some(signing) = self.signing.take() {
+                if let Some(Modal::Signing(signing)) = self.take_modal() {
                     match self.write_signed(&signing, &path) {
                         Ok(message) => self.message = Some((message, false)),
                         Err(error) => {
                             self.message = Some((error, true));
-                            self.signing = Some(signing);
+                            self.set_modal(Modal::Signing(signing));
                         }
                     }
                 }

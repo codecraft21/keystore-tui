@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
 use crate::{
-    App, Confirm, MAX_KEYSTORE_SIZE,
+    App, Confirm, MAX_KEYSTORE_SIZE, Modal, PickerPurpose,
     editing::{Action, AliasPrompt},
     export::{ExportPrompt, Outcome, Scope},
     key_import,
@@ -72,42 +72,42 @@ impl App {
             ));
             return;
         }
-        self.secret_choice = Some(Chooser {
+        self.set_modal(Modal::SecretChoice(Chooser {
             imported: None,
             choices: secret_key::generated(),
             // AES with 256 bits.
             selected: 2,
-        });
+        }));
     }
 
     /// `Left` and `Right` change the algorithm, `Enter` asks for the alias,
     /// `i` reads a key from a file instead, and `Esc` adds nothing.
     pub(crate) fn handle_secret_choice(&mut self, key: KeyEvent) {
-        let Some(chooser) = &mut self.secret_choice else {
+        let Some(Modal::SecretChoice(chooser)) = self.modal.as_deref_mut() else {
             return;
         };
         let count = chooser.choices.len();
         match key.code {
-            KeyCode::Esc => self.secret_choice = None,
+            KeyCode::Esc => self.modal = None,
             KeyCode::Left => chooser.selected = (chooser.selected + count - 1) % count,
             KeyCode::Right => chooser.selected = (chooser.selected + 1) % count,
             KeyCode::Char('i') if chooser.generating() && crate::is_text_input(key.modifiers) => {
-                self.secret_choice = None;
-                self.open_picker();
+                self.modal = None;
+                self.open_picker_for(PickerPurpose::ImportSecret);
                 // A key file can have any name.
-                self.file_picker = self
-                    .file_picker
-                    .take()
-                    .and_then(|picker| picker.with_all_files().ok());
-                self.importing_secret = self.file_picker.is_some();
+                if let Some(Modal::FilePicker(picker, purpose)) = self.take_modal()
+                    && let Ok(picker) = picker.with_all_files()
+                {
+                    self.set_modal(Modal::FilePicker(picker, purpose));
+                }
             }
             KeyCode::Enter => {
                 let choice = chooser.choices[chooser.selected];
-                let imported = self
-                    .secret_choice
-                    .take()
-                    .and_then(|chooser| chooser.imported);
-                self.alias_prompt = Some(match imported {
+                let imported = match self.take_modal() {
+                    Some(Modal::SecretChoice(chooser)) => chooser.imported,
+                    _ => None,
+                };
+                self.set_modal(Modal::AliasPrompt(match imported {
                     Some((file, key)) => AliasPrompt {
                         // Named after the file, without its extension.
                         alias: Path::new(&file)
@@ -123,7 +123,7 @@ impl App {
                         alias: choice.algorithm.to_lowercase(),
                         action: Action::GenerateSecret(choice),
                     },
-                });
+                }));
             }
             _ => {}
         }
@@ -146,11 +146,11 @@ impl App {
             });
         match key {
             Ok(key) => {
-                self.secret_choice = Some(Chooser {
+                self.set_modal(Modal::SecretChoice(Chooser {
                     choices: secret_key::fitting(key.len()),
                     imported: Some((file, key)),
                     selected: 0,
-                });
+                }));
             }
             Err(error) => self.message = Some((error, true)),
         }
@@ -174,10 +174,10 @@ impl App {
         match document.secret_key(index) {
             Ok(_) => {
                 let directory = path_bar::directory(path);
-                self.secret_export = Some(SecretExport {
+                self.set_modal(Modal::SecretExport(SecretExport {
                     index,
                     prompt: ExportPrompt::new(Scope::SecretKey, &directory, &entry.alias),
-                });
+                }));
             }
             Err(error) => {
                 let message = format!("Not exported: the secret key '{}' {error}.", entry.alias);
@@ -189,12 +189,12 @@ impl App {
     /// Types the export's file name, then asks before the key is written
     /// unencrypted.
     pub(crate) fn handle_secret_export(&mut self, key: KeyEvent) {
-        let Some(export) = &mut self.secret_export else {
+        let Some(Modal::SecretExport(export)) = self.modal.as_deref_mut() else {
             return;
         };
         match export.prompt.handle_key(key) {
             Outcome::Editing => {}
-            Outcome::Cancelled => self.secret_export = None,
+            Outcome::Cancelled => self.modal = None,
             Outcome::Save(path) if save::path_exists(&path) => {
                 self.message = Some((
                     format!("'{}' already exists; choose another name.", path.display()),
@@ -203,7 +203,7 @@ impl App {
             }
             Outcome::Save(path) => {
                 let index = export.index;
-                self.secret_export = None;
+                self.modal = None;
                 self.confirm = Some(Confirm::ExportSecret(path, index));
             }
         }

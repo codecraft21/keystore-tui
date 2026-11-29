@@ -11,10 +11,10 @@ pub const MINIMUM_RSA_DSA_BITS: u32 = 2048;
 /// EC curves smaller than this are flagged.
 pub const MINIMUM_EC_BITS: u32 = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Weakness {
     ShortKey {
-        algorithm: String,
+        algorithm: &'static str,
         bits: u32,
         minimum: u32,
     },
@@ -111,14 +111,16 @@ pub fn weaknesses(
 
 /// Whether a key of this algorithm and size is too short.
 pub fn key_weakness(algorithm: &str, key_size: Option<u32>) -> Option<Weakness> {
-    let minimum = match algorithm {
-        "RSA" | "RSASSA-PSS" | "DSA" => MINIMUM_RSA_DSA_BITS,
-        "EC" => MINIMUM_EC_BITS,
+    let (algorithm, minimum) = match algorithm {
+        "RSA" => ("RSA", MINIMUM_RSA_DSA_BITS),
+        "RSASSA-PSS" => ("RSASSA-PSS", MINIMUM_RSA_DSA_BITS),
+        "DSA" => ("DSA", MINIMUM_RSA_DSA_BITS),
+        "EC" => ("EC", MINIMUM_EC_BITS),
         _ => return None,
     };
     let bits = key_size.filter(|&bits| bits < minimum)?;
     Some(Weakness::ShortKey {
-        algorithm: algorithm.into(),
+        algorithm,
         bits,
         minimum,
     })
@@ -153,8 +155,11 @@ mod tests {
             let found = weaknesses(algorithm, bits, &sha256_rsa, false);
             assert_eq!(!found.is_empty(), weak, "{algorithm} {bits:?}");
         }
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Weakness>();
+        let weak = weaknesses("RSA", Some(1024), &sha256_rsa, true)[0];
         assert_eq!(
-            weaknesses("RSA", Some(1024), &sha256_rsa, true)[0].to_string(),
+            weak.to_string(),
             "1024-bit RSA key is shorter than the recommended 2048 bits"
         );
     }
