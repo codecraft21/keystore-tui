@@ -6,6 +6,9 @@
 //! A request's challenge password is a secret shared with the CA, so its value
 //! is never shown; neither are a request's undecodable bytes, which could hold
 //! it.
+use std::borrow::Cow;
+use std::fmt::{self, Write as _};
+
 use crown::asn1::{
     Reader,
     der::{self, Class, Tag},
@@ -13,13 +16,16 @@ use crown::asn1::{
 };
 
 use crate::certificate::{
-    details::{signature_name, time_text},
-    extensions::{self, hex, printable},
+    details::{known_signature_name, time_text},
+    extensions::{self, push_hex, push_printable},
 };
 
 const OID_CHALLENGE_PASSWORD: &[u64] = &[1, 2, 840, 113549, 1, 9, 7];
 /// Deeper elements are summarized; real certificates nest about ten levels.
 const MAX_DEPTH: usize = 48;
+/// Pre-built two-spaces-per-depth indentation buffer up to `MAX_DEPTH`.
+const INDENT: &str = "                                                                                                ";
+const _: () = assert!(INDENT.len() == MAX_DEPTH * 2);
 /// Keeps an oversized encoding from making every frame slow.
 const MAX_LINES: usize = 20_000;
 /// Values up to this many bytes are shown inline, longer ones in rows of it.
@@ -103,7 +109,7 @@ pub struct Dump {
 pub fn dump(encoding: &[u8], request: bool) -> Dump {
     let mut dumper = Dumper {
         base: encoding,
-        width: encoding.len().max(1).to_string().len(),
+        width: encoding.len().max(1).ilog10() as usize + 1,
         request,
         lines: Vec::new(),
         truncated: false,
@@ -128,44 +134,43 @@ pub fn dump(encoding: &[u8], request: bool) -> Dump {
 }
 
 /// The name of an OID, when known.
-fn oid_name(oid: &ObjectIdentifier) -> Option<String> {
+fn oid_name(oid: &ObjectIdentifier) -> Option<&'static str> {
     if let Some((_, name)) = NAMES.iter().find(|(arcs, _)| oid.matches(arcs)) {
-        return Some((*name).into());
+        return Some(*name);
     }
     if let Some(name) = extensions::name(oid) {
-        return Some(name.into());
+        return Some(name);
     }
-    let name = signature_name(oid);
-    (name != oid.to_dotted_string()).then_some(name)
+    known_signature_name(oid)
 }
 
-fn tag_name(tag: Tag) -> String {
+fn tag_name(tag: Tag) -> Cow<'static, str> {
     match tag.class {
         Class::Universal => match tag.number {
-            1 => "BOOLEAN".into(),
-            2 => "INTEGER".into(),
-            3 => "BIT STRING".into(),
-            4 => "OCTET STRING".into(),
-            5 => "NULL".into(),
-            6 => "OBJECT IDENTIFIER".into(),
-            10 => "ENUMERATED".into(),
-            12 => "UTF8String".into(),
-            16 => "SEQUENCE".into(),
-            17 => "SET".into(),
-            18 => "NumericString".into(),
-            19 => "PrintableString".into(),
-            20 => "TeletexString".into(),
-            22 => "IA5String".into(),
-            23 => "UTCTime".into(),
-            24 => "GeneralizedTime".into(),
-            26 => "VisibleString".into(),
-            28 => "UniversalString".into(),
-            30 => "BMPString".into(),
-            number => format!("[UNIVERSAL {number}]"),
+            1 => Cow::Borrowed("BOOLEAN"),
+            2 => Cow::Borrowed("INTEGER"),
+            3 => Cow::Borrowed("BIT STRING"),
+            4 => Cow::Borrowed("OCTET STRING"),
+            5 => Cow::Borrowed("NULL"),
+            6 => Cow::Borrowed("OBJECT IDENTIFIER"),
+            10 => Cow::Borrowed("ENUMERATED"),
+            12 => Cow::Borrowed("UTF8String"),
+            16 => Cow::Borrowed("SEQUENCE"),
+            17 => Cow::Borrowed("SET"),
+            18 => Cow::Borrowed("NumericString"),
+            19 => Cow::Borrowed("PrintableString"),
+            20 => Cow::Borrowed("TeletexString"),
+            22 => Cow::Borrowed("IA5String"),
+            23 => Cow::Borrowed("UTCTime"),
+            24 => Cow::Borrowed("GeneralizedTime"),
+            26 => Cow::Borrowed("VisibleString"),
+            28 => Cow::Borrowed("UniversalString"),
+            30 => Cow::Borrowed("BMPString"),
+            number => Cow::Owned(format!("[UNIVERSAL {number}]")),
         },
-        Class::ContextSpecific => format!("[{}]", tag.number),
-        Class::Application => format!("[APPLICATION {}]", tag.number),
-        Class::Private => format!("[PRIVATE {}]", tag.number),
+        Class::ContextSpecific => Cow::Owned(format!("[{}]", tag.number)),
+        Class::Application => Cow::Owned(format!("[APPLICATION {}]", tag.number)),
+        Class::Private => Cow::Owned(format!("[PRIVATE {}]", tag.number)),
     }
 }
 
@@ -216,24 +221,38 @@ fn count(content: &[u8]) -> Option<usize> {
     Some(count)
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+struct Plural(usize, &'static str);
+
+impl fmt::Display for Plural {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {}{}",
+            self.0,
+            self.1,
+            if self.0 == 1 { "" } else { "s" }
+        )
+    }
 }
 
-fn integer_text(content: &[u8]) -> Option<String> {
+fn plural(count: usize, noun: &'static str) -> Plural {
+    Plural(count, noun)
+}
+
+fn integer_value(content: &[u8]) -> Option<i64> {
     if content.is_empty() || content.len() > 8 {
         return None;
     }
     let fill = if content[0] & 0x80 != 0 { 0xff } else { 0 };
     let mut bytes = [fill; 8];
     bytes[8 - content.len()..].copy_from_slice(content);
-    Some(i64::from_be_bytes(bytes).to_string())
+    Some(i64::from_be_bytes(bytes))
 }
 
-/// Visible ASCII as a quoted string, for implicitly tagged names and URIs.
-fn ascii_text(content: &[u8]) -> Option<String> {
+/// Visible ASCII, for implicitly tagged names and URIs.
+fn ascii_str(content: &[u8]) -> Option<&str> {
     (!content.is_empty() && content.iter().all(|&b| (b' '..=b'~').contains(&b)))
-        .then(|| format!("\"{}\"", String::from_utf8_lossy(content)))
+        .then(|| std::str::from_utf8(content).expect("visible ASCII is valid UTF-8"))
 }
 
 struct Dumper<'a> {
@@ -259,34 +278,62 @@ impl<'a> Dumper<'a> {
         slice.as_ptr() as usize - self.base.as_ptr() as usize
     }
 
-    fn line(&mut self, offset: Option<usize>, depth: usize, text: String) {
+    fn write_line(
+        &mut self,
+        offset: Option<usize>,
+        depth: usize,
+        extra_cap: usize,
+        write_body: impl FnOnce(&mut String),
+    ) {
         if self.full() {
             return;
         }
-        let offset = offset.map_or_else(String::new, |offset| offset.to_string());
-        let indent = "  ".repeat(depth.min(MAX_DEPTH));
-        self.lines.push(format!(
-            "{offset:>width$} {indent}{text}",
-            width = self.width
-        ));
+        let indent = &INDENT[..depth.min(MAX_DEPTH) * 2];
+        let mut line = String::with_capacity(self.width + 1 + indent.len() + extra_cap);
+        match offset {
+            Some(offset) => {
+                let _ = write!(line, "{offset:>width$} {indent}", width = self.width);
+            }
+            None => {
+                let _ = write!(line, "{:>width$} {indent}", "", width = self.width);
+            }
+        }
+        write_body(&mut line);
+        self.lines.push(line);
+    }
+
+    fn line(&mut self, offset: Option<usize>, depth: usize, args: fmt::Arguments<'_>) {
+        self.write_line(offset, depth, 32, |line| {
+            let _ = line.write_fmt(args);
+        });
     }
 
     /// A value's hex, after `label` when short, or below it in rows when long.
-    fn bytes(&mut self, offset: usize, depth: usize, label: String, value: &[u8]) {
+    fn bytes(&mut self, offset: usize, depth: usize, label: fmt::Arguments<'_>, value: &[u8]) {
         if value.len() <= HEX_ROW {
-            self.line(Some(offset), depth, format!("{label} {}", hex(value)));
+            let hex_len = if value.is_empty() {
+                "(empty)".len()
+            } else {
+                value.len() * 3 - 1
+            };
+            self.write_line(Some(offset), depth, 24 + hex_len, |line| {
+                let _ = line.write_fmt(label);
+                line.push(' ');
+                push_hex(line, value);
+            });
             return;
         }
         self.line(
             Some(offset),
             depth,
-            format!("{label} ({})", plural(value.len(), "byte")),
+            format_args!("{label} ({})", plural(value.len(), "byte")),
         );
         for row in value.chunks(HEX_ROW) {
             if self.full() {
                 return;
             }
-            self.line(None, depth + 1, hex(row));
+            let hex_len = row.len() * 3 - 1;
+            self.write_line(None, depth + 1, hex_len, |line| push_hex(line, row));
         }
     }
 
@@ -311,10 +358,11 @@ impl<'a> Dumper<'a> {
             };
             if hide_values {
                 self.withheld = true;
+                let name = tag_name(tag);
                 self.line(
                     Some(self.offset(raw)),
                     depth,
-                    format!("{} (challenge password; not shown)", tag_name(tag)),
+                    format_args!("{name} (challenge password; not shown)"),
                 );
                 continue;
             }
@@ -328,13 +376,24 @@ impl<'a> Dumper<'a> {
 
     fn undecodable(&mut self, rest: &[u8], error: &str, depth: usize) {
         let error = error.strip_prefix("asn1: ").unwrap_or(error);
-        let label = format!("Could not decode {}: {error}", plural(rest.len(), "byte"));
         let offset = self.offset(rest);
         if self.request {
             self.withheld = true;
-            self.line(Some(offset), depth, format!("{label}; not shown"));
+            self.line(
+                Some(offset),
+                depth,
+                format_args!(
+                    "Could not decode {}: {error}; not shown",
+                    plural(rest.len(), "byte")
+                ),
+            );
         } else {
-            self.bytes(offset, depth, label, rest);
+            self.bytes(
+                offset,
+                depth,
+                format_args!("Could not decode {}: {error}", plural(rest.len(), "byte")),
+                rest,
+            );
         }
     }
 
@@ -348,90 +407,95 @@ impl<'a> Dumper<'a> {
             self.line(
                 Some(offset),
                 depth,
-                format!("{name} (nested too deeply; not shown)"),
+                format_args!("{name} (nested too deeply; not shown)"),
             );
             return;
         }
         if tag.constructed {
-            let elements = match count(content) {
-                Some(0) => "empty".into(),
-                Some(count) => plural(count, "element"),
-                None => "malformed".into(),
-            };
-            self.line(Some(offset), depth, format!("{name} ({elements})"));
+            match count(content) {
+                Some(0) => self.line(Some(offset), depth, format_args!("{name} (empty)")),
+                Some(count) => self.line(
+                    Some(offset),
+                    depth,
+                    format_args!("{name} ({})", plural(count, "element")),
+                ),
+                None => self.line(Some(offset), depth, format_args!("{name} (malformed)")),
+            }
             self.elements(content, depth + 1);
             return;
         }
         if tag.class != Class::Universal {
-            match ascii_text(content) {
-                Some(text) => self.line(Some(offset), depth, format!("{name} {text}")),
-                None => self.bytes(offset, depth, name, content),
+            match ascii_str(content) {
+                Some(text) => self.line(Some(offset), depth, format_args!("{name} \"{text}\"")),
+                None => self.bytes(offset, depth, format_args!("{name}"), content),
             }
             return;
         }
         match tag.number {
             1 => match content {
-                [0] => self.line(Some(offset), depth, format!("{name} false")),
-                [0xff] => self.line(Some(offset), depth, format!("{name} true")),
-                _ => self.bytes(offset, depth, format!("{name} (invalid)"), content),
+                [0] => self.line(Some(offset), depth, format_args!("{name} false")),
+                [0xff] => self.line(Some(offset), depth, format_args!("{name} true")),
+                _ => self.bytes(offset, depth, format_args!("{name} (invalid)"), content),
             },
-            2 | 10 => match integer_text(content) {
-                Some(value) => self.line(Some(offset), depth, format!("{name} {value}")),
-                None => self.bytes(offset, depth, name, content),
+            2 | 10 => match integer_value(content) {
+                Some(value) => self.line(Some(offset), depth, format_args!("{name} {value}")),
+                None => self.bytes(offset, depth, format_args!("{name}"), content),
             },
             3 => match content.split_first() {
                 Some((0, value)) if encapsulates(value) => {
-                    self.line(Some(offset), depth, format!("{name} (encapsulates)"));
+                    self.line(Some(offset), depth, format_args!("{name} (encapsulates)"));
                     self.elements(value, depth + 1);
                 }
                 Some((&unused, value)) if unused > 0 => self.bytes(
                     offset,
                     depth,
-                    format!("{name} ({} unused)", plural(unused.into(), "bit")),
+                    format_args!("{name} ({} unused)", plural(unused.into(), "bit")),
                     value,
                 ),
-                Some((_, value)) => self.bytes(offset, depth, name, value),
-                None => self.line(Some(offset), depth, format!("{name} (invalid, empty)")),
+                Some((_, value)) => self.bytes(offset, depth, format_args!("{name}"), value),
+                None => self.line(Some(offset), depth, format_args!("{name} (invalid, empty)")),
             },
             4 if encapsulates(content) => {
-                self.line(Some(offset), depth, format!("{name} (encapsulates)"));
+                self.line(Some(offset), depth, format_args!("{name} (encapsulates)"));
                 self.elements(content, depth + 1);
             }
-            5 if content.is_empty() => self.line(Some(offset), depth, name),
+            5 if content.is_empty() => self.line(Some(offset), depth, format_args!("{name}")),
             6 => match ObjectIdentifier::from_der_content(content) {
-                Ok(oid) => {
-                    let text = match oid_name(&oid) {
-                        Some(known) => format!("{name} {oid} ({known})"),
-                        None => format!("{name} {oid}"),
-                    };
-                    self.line(Some(offset), depth, text);
-                }
-                Err(_) => self.bytes(offset, depth, format!("{name} (invalid)"), content),
+                Ok(oid) => match oid_name(&oid) {
+                    Some(known) => {
+                        self.line(Some(offset), depth, format_args!("{name} {oid} ({known})"))
+                    }
+                    None => self.line(Some(offset), depth, format_args!("{name} {oid}")),
+                },
+                Err(_) => self.bytes(offset, depth, format_args!("{name} (invalid)"), content),
             },
             12 | 19 | 20 | 22 | 26 | 30 => match der::decode_string(tag, content) {
-                Ok(text) => self.line(
-                    Some(offset),
-                    depth,
-                    format!("{name} \"{}\"", printable(&text)),
-                ),
-                Err(_) => self.bytes(offset, depth, format!("{name} (invalid)"), content),
+                Ok(text) => {
+                    self.write_line(Some(offset), depth, name.len() + 3 + text.len(), |line| {
+                        line.push_str(&name);
+                        line.push_str(" \"");
+                        push_printable(line, &text);
+                        line.push('"');
+                    });
+                }
+                Err(_) => self.bytes(offset, depth, format_args!("{name} (invalid)"), content),
             },
-            18 => match ascii_text(content) {
-                Some(text) => self.line(Some(offset), depth, format!("{name} {text}")),
-                None => self.bytes(offset, depth, name, content),
+            18 => match ascii_str(content) {
+                Some(text) => self.line(Some(offset), depth, format_args!("{name} \"{text}\"")),
+                None => self.bytes(offset, depth, format_args!("{name}"), content),
             },
             23 | 24 => {
                 let parsed = Reader::new(raw).read_time().ok();
-                match (ascii_text(content), parsed) {
+                match (ascii_str(content), parsed) {
                     (Some(text), Some(time)) => self.line(
                         Some(offset),
                         depth,
-                        format!("{name} {} ({text})", time_text(&time)),
+                        format_args!("{name} {} (\"{text}\")", time_text(&time)),
                     ),
-                    _ => self.bytes(offset, depth, format!("{name} (invalid)"), content),
+                    _ => self.bytes(offset, depth, format_args!("{name} (invalid)"), content),
                 }
             }
-            _ => self.bytes(offset, depth, name, content),
+            _ => self.bytes(offset, depth, format_args!("{name}"), content),
         }
     }
 }
@@ -439,6 +503,7 @@ impl<'a> Dumper<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certificate::extensions::hex;
     use crate::test_support::{ed25519_certificate, ed25519_request};
 
     fn oid(arcs: &[u64]) -> Vec<u8> {
@@ -703,5 +768,31 @@ mod tests {
             request_dump.lines.last().unwrap(),
             &format!("Output stopped after {MAX_LINES} lines.")
         );
+    }
+
+    #[test]
+    fn oid_and_tag_names_avoid_allocations_for_known_values() {
+        assert_eq!(
+            oid_name(&ObjectIdentifier::new(&[2, 5, 4, 3]).unwrap()),
+            Some("commonName")
+        );
+        assert_eq!(
+            oid_name(&ObjectIdentifier::new(&[2, 5, 29, 19]).unwrap()),
+            Some("Basic Constraints")
+        );
+        assert_eq!(
+            oid_name(&ObjectIdentifier::new(&[1, 3, 101, 112]).unwrap()),
+            Some("Ed25519")
+        );
+        assert_eq!(
+            oid_name(&ObjectIdentifier::new(&[1, 2, 3, 4]).unwrap()),
+            None
+        );
+
+        assert!(matches!(tag_name(der::SEQUENCE), Cow::Borrowed("SEQUENCE")));
+        assert!(matches!(
+            tag_name(Tag::context(3)),
+            Cow::Owned(ref s) if s == "[3]"
+        ));
     }
 }
