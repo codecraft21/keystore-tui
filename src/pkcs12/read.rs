@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 pub struct Store(pub(super) Pfx);
@@ -143,13 +145,20 @@ impl Store {
                     break;
                 }
             };
+            enum SafeContent<'a> {
+                Borrowed(&'a [u8]),
+                Owned(Zeroizing<Vec<u8>>),
+            }
+
             let encrypted = info.content_type.matches(oid::OID_PKCS7_ENCRYPTED_DATA);
             let (content, safe_iterations) = if info.content_type.matches(oid::OID_PKCS7_DATA) {
                 (
-                    Reader::new(&info.content)
-                        .read_octet_string_owned()
-                        .map(Zeroizing::new)
-                        .ok(),
+                    read_octet_string_cow(&mut Reader::new(&info.content))
+                        .ok()
+                        .map(|octets| match octets {
+                            Cow::Borrowed(bytes) => SafeContent::Borrowed(bytes),
+                            Cow::Owned(bytes) => SafeContent::Owned(Zeroizing::new(bytes)),
+                        }),
                     None,
                 )
             } else if encrypted {
@@ -162,7 +171,7 @@ impl Store {
                         if self.0.mac.is_some() || is_safe_contents(&content) =>
                     {
                         (
-                            Some(Zeroizing::new(content)),
+                            Some(SafeContent::Owned(Zeroizing::new(content))),
                             Some(iterations.max(PBE_ITERATIONS)),
                         )
                     }
@@ -175,7 +184,11 @@ impl Store {
                 (None, None)
             };
             if let Some(content) = content {
-                let mut reader = Reader::new(&content);
+                let bytes: &[u8] = match &content {
+                    SafeContent::Borrowed(bytes) => bytes,
+                    SafeContent::Owned(bytes) => bytes,
+                };
+                let mut reader = Reader::new(bytes);
                 if let Ok(mut sequence) = reader.read_sequence() {
                     while !sequence.is_empty() {
                         match sequence.read_raw_tlv() {

@@ -125,6 +125,22 @@ pub struct Keystore {
     spans: Vec<Range<usize>>,
 }
 
+/// A structurally valid keystore borrowing its source bytes, whose integrity
+/// digest has not been checked.
+pub struct BorrowedKeystore<'a> {
+    data: &'a [u8],
+    body_len: usize,
+    entries: Vec<KeystoreEntry>,
+    /// Where each of `entries` is stored in `data`, in the same order.
+    spans: Vec<Range<usize>>,
+}
+
+struct Parsed {
+    body_len: usize,
+    entries: Vec<KeystoreEntry>,
+    spans: Vec<Range<usize>>,
+}
+
 /// A verified keystore's entries as stored, for writing it back. Each entry
 /// keeps its original bytes, so protected keys, timestamps, and aliases are
 /// written exactly as they were read, and keys stay encrypted throughout.
@@ -359,13 +375,13 @@ pub fn is_jceks(data: &[u8]) -> bool {
     data.starts_with(&JCEKS_MAGIC.to_be_bytes())
 }
 
-pub fn parse(mut data: Vec<u8>) -> Result<Keystore, Error> {
+fn parse_parts(data: &[u8]) -> Result<Parsed, Error> {
     // Check the magic first so short or empty non-JKS files are reported as
     // such rather than as truncated keystores.
-    if !has_magic(&data) {
+    if !has_magic(data) {
         return Err(Error::InvalidMagic);
     }
-    let jceks = is_jceks(&data);
+    let jceks = is_jceks(data);
     let mut reader = Reader {
         remaining: &data[4..],
     };
@@ -434,14 +450,27 @@ pub fn parse(mut data: Vec<u8>) -> Result<Keystore, Error> {
     }
     let body_len = data.len() - reader.remaining.len();
     reader.take(DIGEST_LEN)?;
-    // Like Java's JavaKeyStore, ignore anything after the digest, and do not
-    // keep it in memory while waiting for a password.
-    data.truncate(body_len + DIGEST_LEN);
-    data.shrink_to_fit();
 
     // Keep duplicate aliases visible instead of letting one entry hide another.
     entries.sort_by(|a, b| a.0.alias.cmp(&b.0.alias));
     let (entries, spans) = entries.into_iter().unzip();
+    Ok(Parsed {
+        body_len,
+        entries,
+        spans,
+    })
+}
+
+pub fn parse(mut data: Vec<u8>) -> Result<Keystore, Error> {
+    let Parsed {
+        body_len,
+        entries,
+        spans,
+    } = parse_parts(&data)?;
+    // Like Java's JavaKeyStore, ignore anything after the digest, and do not
+    // keep it in memory while waiting for a password.
+    data.truncate(body_len + DIGEST_LEN);
+    data.shrink_to_fit();
     Ok(Keystore {
         data,
         body_len,
@@ -450,29 +479,74 @@ pub fn parse(mut data: Vec<u8>) -> Result<Keystore, Error> {
     })
 }
 
+/// Parses a JKS or JCEKS keystore while borrowing `data` without cloning it.
+pub fn parse_borrowed(data: &[u8]) -> Result<BorrowedKeystore<'_>, Error> {
+    let Parsed {
+        body_len,
+        entries,
+        spans,
+    } = parse_parts(data)?;
+    Ok(BorrowedKeystore {
+        data,
+        body_len,
+        entries,
+        spans,
+    })
+}
+
+fn verify_digest(data: &[u8], body_len: usize, password: &str) -> bool {
+    let body = &data[..body_len];
+    let digest = &data[body_len..body_len + DIGEST_LEN];
+    crate::key_protection::ct_eq(&digest_of(password, body), digest)
+}
+
+fn build_writable(data: &[u8], spans: &[Range<usize>]) -> Writable {
+    Writable {
+        header: data[..8].try_into().unwrap(),
+        entries: spans
+            .iter()
+            .map(|span| (span.start, data[span.clone()].to_vec()))
+            .collect(),
+    }
+}
+
 impl Keystore {
     /// Returns the entries, and what is needed to write them back, if the
     /// password matches the integrity digest, or the keystore back for
     /// another attempt if it does not.
     pub fn open(self, password: &str) -> Result<(Vec<KeystoreEntry>, Writable), Self> {
-        let (body, digest) = self.data.split_at(self.body_len);
-        if !crate::key_protection::ct_eq(&digest_of(password, body), digest) {
+        if !verify_digest(&self.data, self.body_len, password) {
             return Err(self);
         }
-        let writable = Writable {
-            header: self.data[..8].try_into().unwrap(),
-            entries: self
-                .spans
-                .iter()
-                .map(|span| (span.start, self.data[span.clone()].to_vec()))
-                .collect(),
-        };
+        let writable = build_writable(&self.data, &self.spans);
         Ok((self.entries, writable))
     }
 
     #[cfg(test)]
     pub fn verify(self, password: &str) -> Result<Vec<KeystoreEntry>, Self> {
         self.open(password).map(|(entries, _)| entries)
+    }
+}
+
+impl BorrowedKeystore<'_> {
+    /// Returns the entries, and what is needed to write them back, if the
+    /// password matches the integrity digest, or the keystore back for
+    /// another attempt if it does not.
+    pub fn open(self, password: &str) -> Result<(Vec<KeystoreEntry>, Writable), Self> {
+        if !verify_digest(self.data, self.body_len, password) {
+            return Err(self);
+        }
+        let writable = build_writable(self.data, &self.spans);
+        Ok((self.entries, writable))
+    }
+
+    /// Returns the entries if the password matches the integrity digest,
+    /// without copying entry bytes for writing.
+    pub fn verify(self, password: &str) -> Result<Vec<KeystoreEntry>, Self> {
+        if !verify_digest(self.data, self.body_len, password) {
+            return Err(self);
+        }
+        Ok(self.entries)
     }
 }
 
@@ -1258,6 +1332,30 @@ mod tests {
         assert_eq!(
             load_entries(&builder.finish("changeit"), "changeit").unwrap(),
             [key("MixedCase")]
+        );
+    }
+
+    #[test]
+    fn borrowed_parser_verifies_and_opens_jks_and_jceks_with_trailing_bytes() {
+        for (fixture, expected_jceks) in [(KEYTOOL_JKS, false), (KEYTOOL_JCEKS, true)] {
+            let mut with_trailing = fixture.to_vec();
+            with_trailing.extend_from_slice(b"trailing bytes ignored like java");
+
+            let borrowed = parse_borrowed(&with_trailing).unwrap();
+            let borrowed = borrowed.verify("wrong").err().unwrap();
+            let entries = borrowed.verify("changeit").ok().unwrap();
+            assert_eq!(entries, load_entries(fixture, "changeit").unwrap());
+
+            let borrowed = parse_borrowed(&with_trailing).unwrap();
+            let borrowed = borrowed.open("wrong").err().unwrap();
+            let (opened_entries, writable) = borrowed.open("changeit").ok().unwrap();
+            assert_eq!(opened_entries, entries);
+            assert_eq!(writable.is_jceks(), expected_jceks);
+            assert_eq!(writable.encode("changeit"), fixture);
+        }
+        assert_eq!(
+            parse_borrowed(b"not a keystore").err(),
+            Some(Error::InvalidMagic)
         );
     }
 }

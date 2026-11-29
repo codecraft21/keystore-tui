@@ -1,4 +1,8 @@
+use std::borrow::Cow;
+
 use super::*;
+
+const MAX_BER_OCTET_DEPTH: usize = 64;
 
 /// Why an encrypted safe could not be read.
 pub(super) enum SafeError {
@@ -29,25 +33,68 @@ pub(super) fn decrypt_safe(
     )
 }
 
+fn collect_octets_into(
+    tag: der::Tag,
+    content: &[u8],
+    depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), CryptoError> {
+    if depth > MAX_BER_OCTET_DEPTH {
+        return Err(CryptoError::StrError("asn1: nesting too deep"));
+    }
+    if tag.class != der::Class::Universal || tag.number != 0x04 {
+        return Err(CryptoError::StrError("asn1: unexpected tag"));
+    }
+    if !tag.constructed {
+        out.extend_from_slice(content);
+        return Ok(());
+    }
+    let mut segments = Reader::new(content);
+    while !segments.is_empty() {
+        let (segment_tag, segment) = segments.read_tlv()?;
+        collect_octets_into(segment_tag, segment, depth + 1, out)?;
+    }
+    Ok(())
+}
+
+/// Reads an OCTET STRING, borrowing the DER primitive slice without copying
+/// and concatenating BER constructed segments only when needed.
+pub(super) fn read_octet_string_cow<'a>(
+    reader: &mut Reader<'a>,
+) -> Result<Cow<'a, [u8]>, CryptoError> {
+    let (tag, content) = reader.read_tlv()?;
+    if tag.class != der::Class::Universal || tag.number != 0x04 {
+        return Err(CryptoError::StrError("asn1: unexpected tag"));
+    }
+    if !tag.constructed {
+        return Ok(Cow::Borrowed(content));
+    }
+    let mut out = Vec::new();
+    collect_octets_into(tag, content, 0, &mut out)?;
+    Ok(Cow::Owned(out))
+}
+
 /// Reads `[0] IMPLICIT OCTET STRING` in either DER primitive form (`0x80`) or
 /// BER constructed form (`0xA0`, definite or indefinite length, concatenating
 /// its OCTET STRING segments).
-fn read_encrypted_content(info: &mut Reader<'_>) -> Result<Vec<u8>, SafeError> {
+pub(super) fn read_encrypted_content<'a>(
+    info: &mut Reader<'a>,
+) -> Result<Cow<'a, [u8]>, SafeError> {
     let unreadable = |_| SafeError::Unreadable;
     let (tag, content) = info.read_tlv().map_err(unreadable)?;
     if tag.class != der::Class::ContextSpecific || tag.number != 0 {
         return Err(SafeError::Unreadable);
     }
     if !tag.constructed {
-        return Ok(content.to_vec());
+        return Ok(Cow::Borrowed(content));
     }
     let mut segments = Reader::new(content);
     let mut out = Vec::new();
     while !segments.is_empty() {
-        let chunk = segments.read_octet_string_owned().map_err(unreadable)?;
-        out.extend_from_slice(&chunk);
+        let (segment_tag, segment) = segments.read_tlv().map_err(unreadable)?;
+        collect_octets_into(segment_tag, segment, 0, &mut out).map_err(unreadable)?;
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 /// The PKCS #8 private key `key` as an encoded `EncryptedPrivateKeyInfo`
@@ -219,7 +266,7 @@ pub(super) fn secret_info(
     }
     Reader::new(value)
         .read_explicit(0)
-        .and_then(|mut value| value.read_octet_string_owned())
+        .and_then(|mut value| read_octet_string_cow(&mut value))
         .and_then(|der| EncryptedPrivateKeyInfo::parse(&der))
         .ok()
 }
