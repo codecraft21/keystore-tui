@@ -162,8 +162,9 @@ struct App {
     /// A certificate request being made for a private key.
     requesting: Option<new_request::NewRequest>,
     /// The private key, by its index in `entries`, that is asked what to
-    /// sign, and the one the file browser chooses a request to sign for.
-    sign_menu: Option<usize>,
+    /// sign (with any CA warning computed when the menu opens), and the one
+    /// the file browser chooses a request to sign for.
+    sign_menu: Option<(usize, Option<&'static str>)>,
     signing_request: Option<usize>,
     /// A certificate request being signed with a private key.
     signing: Option<sign::Signing>,
@@ -1192,9 +1193,9 @@ impl App {
                 ]),
                 "a Append from file | x Remove last | Esc Cancel | Ctrl+C Quit".into(),
             ]
-        } else if let Some(index) = self.sign_menu {
+        } else if let Some((index, warning)) = self.sign_menu {
             let mut title = vec![format!("Sign with '{}': ", self.entries[index].alias).bold()];
-            if let Some(warning) = self.sign_warning(index) {
+            if let Some(warning) = warning {
                 title.push(format!("Warning: {warning}.").yellow());
             }
             vec![

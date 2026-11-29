@@ -292,7 +292,7 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
     app.select_changed(to);
     press(&mut app, KeyCode::Char('S'));
     assert!(red_text(&mut app).contains("Nothing signed: the key's certificate cannot be read."));
-    assert!(app.sign_warning(to).is_none());
+    assert!(app.sign_menu.is_none());
 
     // A certificate that is not a CA's signs with a warning.
     let leaf = test_support::ed25519_certificate("late", "late", 6, 6);
@@ -307,6 +307,10 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
         .unwrap();
     app.select_changed(to);
     press(&mut app, KeyCode::Char('S'));
+    assert_eq!(
+        app.sign_menu,
+        Some((to, Some("its certificate is not a CA certificate")))
+    );
     let shown = buffer(&mut app, 120, 24);
     let yellow: String = shown
         .content
