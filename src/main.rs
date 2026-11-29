@@ -633,7 +633,9 @@ impl App {
             }
             match document.locked_keys_for_convert(&self.entries, format) {
                 Ok(locked) if !locked.is_empty() => {
-                    if let Some(Modal::SaveAs(save_as)) = self.take_modal() {
+                    if matches!(self.modal.as_deref(), Some(Modal::SaveAs(_)))
+                        && let Some(Modal::SaveAs(save_as)) = self.take_modal()
+                    {
                         self.set_modal(Modal::KeyUnlock(key_unlock::KeyUnlock::for_convert(
                             save_as, path, format, locked,
                         )));

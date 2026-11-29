@@ -155,10 +155,11 @@ mod tests {
             let found = weaknesses(algorithm, bits, &sha256_rsa, false);
             assert_eq!(!found.is_empty(), weak, "{algorithm} {bits:?}");
         }
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Weakness>();
         let weak = weaknesses("RSA", Some(1024), &sha256_rsa, true)[0];
-        let copied = weak;
         assert_eq!(
-            (weak, copied).0.to_string(),
+            weak.to_string(),
             "1024-bit RSA key is shorter than the recommended 2048 bits"
         );
     }

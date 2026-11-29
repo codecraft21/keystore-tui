@@ -147,25 +147,30 @@ fn clone_password(password: &Password) -> Password {
 
 impl App {
     pub(crate) fn handle_key_unlock(&mut self, key: KeyEvent) {
-        let Some(Modal::KeyUnlock(mut unlock)) = self.take_modal() else {
-            return;
-        };
         match key.code {
             // Cancel atomically: drop all collected passwords and return to
             // the previous prompt (the entry list or "save as").
-            KeyCode::Esc => self.abandon_unlock(unlock),
+            KeyCode::Esc => {
+                if let Some(Modal::KeyUnlock(unlock)) = self.take_modal() {
+                    self.abandon_unlock(unlock);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(Modal::KeyUnlock(unlock)) = self.take_modal() {
+                    self.submit_key_unlock(unlock);
+                }
+            }
             KeyCode::Backspace => {
-                unlock.current.pop();
-                self.set_modal(Modal::KeyUnlock(unlock));
+                if let Some(Modal::KeyUnlock(unlock)) = self.modal.as_deref_mut() {
+                    unlock.current.pop();
+                }
             }
             KeyCode::Char(character) if is_text_input(key.modifiers) => {
-                unlock.current.push(character);
-                self.set_modal(Modal::KeyUnlock(unlock));
+                if let Some(Modal::KeyUnlock(unlock)) = self.modal.as_deref_mut() {
+                    unlock.current.push(character);
+                }
             }
-            KeyCode::Enter => self.submit_key_unlock(unlock),
-            _ => {
-                self.set_modal(Modal::KeyUnlock(unlock));
-            }
+            _ => {}
         }
     }
 
