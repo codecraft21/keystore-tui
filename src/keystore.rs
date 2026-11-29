@@ -144,6 +144,8 @@ pub struct Writable {
     /// Each listed entry's offset in the file it was read from, and its
     /// bytes, in listing order.
     entries: Vec<(usize, Vec<u8>)>,
+    /// Stored offset assigned to the next inserted entry.
+    next_offset: usize,
 }
 
 impl Writable {
@@ -156,6 +158,7 @@ impl Writable {
         Self {
             header,
             entries: Vec::new(),
+            next_offset: 0,
         }
     }
 
@@ -317,7 +320,7 @@ impl Writable {
         let length = u32::try_from(certificate.len())
             .map_err(|_| Error::Invalid("the certificate is too large for a keystore"))?;
         if self.header[4..] == VERSION_02.to_be_bytes() {
-            entry.extend(encode_string(CERTIFICATE_TYPE)?);
+            entry.extend_from_slice(ENCODED_CERTIFICATE_TYPE);
         }
         entry.extend_from_slice(&length.to_be_bytes());
         entry.extend_from_slice(certificate);
@@ -326,12 +329,8 @@ impl Writable {
 
     /// Lists a new entry at `to`, stored after every other entry.
     fn insert(&mut self, to: usize, entry: Vec<u8>) {
-        let offset = self
-            .entries
-            .iter()
-            .map(|(offset, _)| offset + 1)
-            .max()
-            .unwrap_or(0);
+        let offset = self.next_offset;
+        self.next_offset += 1;
         self.entries.insert(to, (offset, entry));
     }
 
@@ -359,6 +358,8 @@ impl Writable {
 pub(crate) const DIGEST_LEN: usize = 20;
 /// The only certificate type standard Java providers can load from a JKS file.
 pub(crate) const CERTIFICATE_TYPE: &str = "X.509";
+/// `CERTIFICATE_TYPE` encoded as a Java modified UTF-8 string.
+const ENCODED_CERTIFICATE_TYPE: &[u8] = b"\x00\x05X.509";
 
 /// Whether the data starts with the JKS or JCEKS magic number.
 pub fn has_magic(data: &[u8]) -> bool {
@@ -495,12 +496,14 @@ fn verify_digest(data: &[u8], body_len: usize, password: &str) -> bool {
 }
 
 fn build_writable(data: &[u8], spans: &[Range<usize>]) -> Writable {
+    let next_offset = spans.iter().map(|span| span.start + 1).max().unwrap_or(0);
     Writable {
         header: data[..8].try_into().unwrap(),
         entries: spans
             .iter()
             .map(|span| (span.start, data[span.clone()].to_vec()))
             .collect(),
+        next_offset,
     }
 }
 
@@ -573,7 +576,8 @@ fn sealed_key_start(entry: &[u8]) -> Option<usize> {
 /// supplementary character is two three-byte surrogates. Returns `None` when
 /// the encoded bytes exceed `u16::MAX`.
 pub(crate) fn encode_modified_utf8(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = vec![0, 0];
+    let mut bytes = Vec::with_capacity(text.len().saturating_add(2));
+    bytes.extend_from_slice(&[0, 0]);
     for unit in text.encode_utf16() {
         match unit {
             0x01..=0x7f => bytes.push(unit as u8),
@@ -630,10 +634,19 @@ impl<'a> Reader<'a> {
     fn certificate(&mut self, version: u32) -> Result<&'a [u8], Error> {
         // Java resolves the type with CertificateFactory (case-insensitively),
         // and standard providers only support X.509. Version 1 implies X.509.
-        if version == VERSION_02 && !self.string()?.eq_ignore_ascii_case(CERTIFICATE_TYPE) {
-            return Err(Error::Invalid(
-                "unsupported certificate type in keystore data",
-            ));
+        if version == VERSION_02 {
+            let len = u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize;
+            let bytes = self.take(len)?;
+            let supported = if bytes.is_ascii() {
+                bytes.eq_ignore_ascii_case(CERTIFICATE_TYPE.as_bytes())
+            } else {
+                decode_modified_utf8(bytes)?.eq_ignore_ascii_case(CERTIFICATE_TYPE)
+            };
+            if !supported {
+                return Err(Error::Invalid(
+                    "unsupported certificate type in keystore data",
+                ));
+            }
         }
         // Java fails to load a keystore whose certificate encoding is empty.
         let encoding = self.payload()?;
@@ -645,47 +658,54 @@ impl<'a> Reader<'a> {
 
     fn string(&mut self) -> Result<String, Error> {
         let len = u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize;
-        let mut bytes = self.take(len)?;
-        // Java's DataInput.readUTF encodes UTF-16 units: NUL uses C0 80 and
-        // supplementary characters use two three-byte surrogate sequences.
-        let invalid = || Error::Invalid("invalid modified UTF-8 in keystore string");
-        let mut units = Vec::with_capacity(bytes.len());
-        while let Some((&first, rest)) = bytes.split_first() {
-            bytes = rest;
-            let unit = match first {
-                0x00..=0x7f => u16::from(first),
-                0xc0..=0xef => {
-                    let continuations = if first < 0xe0 { 1 } else { 2 };
-                    if bytes.len() < continuations {
+        let bytes = self.take(len)?;
+        decode_modified_utf8(bytes)
+    }
+}
+
+fn decode_modified_utf8(mut bytes: &[u8]) -> Result<String, Error> {
+    if bytes.is_ascii() {
+        return Ok(String::from_utf8(bytes.to_vec()).unwrap());
+    }
+    // Java's DataInput.readUTF encodes UTF-16 units: NUL uses C0 80 and
+    // supplementary characters use two three-byte surrogate sequences.
+    let invalid = || Error::Invalid("invalid modified UTF-8 in keystore string");
+    let mut units = Vec::with_capacity(bytes.len());
+    while let Some((&first, rest)) = bytes.split_first() {
+        bytes = rest;
+        let unit = match first {
+            0x00..=0x7f => u16::from(first),
+            0xc0..=0xef => {
+                let continuations = if first < 0xe0 { 1 } else { 2 };
+                if bytes.len() < continuations {
+                    return Err(invalid());
+                }
+                let mut unit = u16::from(first & (0x7f >> (continuations + 1)));
+                for &byte in &bytes[..continuations] {
+                    if byte & 0xc0 != 0x80 {
                         return Err(invalid());
                     }
-                    let mut unit = u16::from(first & (0x7f >> (continuations + 1)));
-                    for &byte in &bytes[..continuations] {
-                        if byte & 0xc0 != 0x80 {
-                            return Err(invalid());
-                        }
-                        unit = (unit << 6) | u16::from(byte & 0x3f);
-                    }
-                    bytes = &bytes[continuations..];
-                    unit
+                    unit = (unit << 6) | u16::from(byte & 0x3f);
                 }
-                _ => return Err(invalid()),
-            };
-            units.push(unit);
-        }
-        // Java strings may hold unpaired surrogates. Show each as a \uXXXX
-        // escape so aliases that differ only in them stay distinguishable.
-        let mut text = String::with_capacity(units.len());
-        for unit in char::decode_utf16(units) {
-            match unit {
-                Ok(ch) => text.push(ch),
-                Err(error) => {
-                    write!(text, "\\u{:04X}", error.unpaired_surrogate()).unwrap();
-                }
+                bytes = &bytes[continuations..];
+                unit
+            }
+            _ => return Err(invalid()),
+        };
+        units.push(unit);
+    }
+    // Java strings may hold unpaired surrogates. Show each as a \uXXXX
+    // escape so aliases that differ only in them stay distinguishable.
+    let mut text = String::with_capacity(units.len());
+    for unit in char::decode_utf16(units) {
+        match unit {
+            Ok(ch) => text.push(ch),
+            Err(error) => {
+                write!(text, "\\u{:04X}", error.unpaired_surrogate()).unwrap();
             }
         }
-        Ok(text)
     }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -845,6 +865,12 @@ mod tests {
             (
                 VERSION_02,
                 Some(&b""[..]),
+                &b"cert"[..],
+                "unsupported certificate type",
+            ),
+            (
+                VERSION_02,
+                Some(&b"\xc3\xa9"[..]),
                 &b"cert"[..],
                 "unsupported certificate type",
             ),
@@ -1334,5 +1360,47 @@ mod tests {
             parse_borrowed(b"not a keystore").err(),
             Some(Error::InvalidMagic)
         );
+    }
+
+    #[test]
+    fn encoded_certificate_type_constant_matches_modified_utf8() {
+        assert_eq!(
+            ENCODED_CERTIFICATE_TYPE,
+            encode_string(CERTIFICATE_TYPE).unwrap().as_slice()
+        );
+    }
+
+    #[test]
+    fn accepts_non_ascii_modified_utf8_certificate_type() {
+        // Java's DataInput.readUTF accepts overlong two-byte encodings (here
+        // C1 98 for 'X' and C1 B8 for 'x').
+        for cert_type in [&b"\xc1\x98.509"[..], &b"\xc1\xb8.509"[..]] {
+            let mut data = Builder::new(VERSION_02, 1);
+            data.entry_header(TRUSTED_CERT_TAG, b"cert");
+            data.raw_string(cert_type);
+            data.payload(b"opaque synthetic certificate");
+            assert_eq!(load_entries(&data.finish(""), "").unwrap(), [cert("cert")]);
+        }
+    }
+
+    #[test]
+    fn inserts_after_removal_keep_new_entries_in_insertion_order() {
+        let mut builder = Builder::new(VERSION_02, 2);
+        builder.entry(TRUSTED_CERT_TAG, b"b", VERSION_02, 1);
+        builder.entry(TRUSTED_CERT_TAG, b"a", VERSION_02, 1);
+        let (_, mut writable) = parse(builder.finish("")).unwrap().open("").ok().unwrap();
+        // Listed order is [a, b]; stored order is [b, a]. Remove `a` (last stored).
+        writable.remove(0);
+        writable
+            .insert_trusted_certificate(1, "d", b"opaque synthetic certificate", 0)
+            .unwrap();
+        writable
+            .insert_trusted_certificate(1, "c", b"opaque synthetic certificate", 0)
+            .unwrap();
+        let mut expected = Builder::new(VERSION_02, 3);
+        expected.entry(TRUSTED_CERT_TAG, b"b", VERSION_02, 1);
+        expected.entry(TRUSTED_CERT_TAG, b"d", VERSION_02, 1);
+        expected.entry(TRUSTED_CERT_TAG, b"c", VERSION_02, 1);
+        assert_eq!(writable.encode(""), expected.finish(""));
     }
 }
