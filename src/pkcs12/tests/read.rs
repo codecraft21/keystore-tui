@@ -955,3 +955,89 @@ fn trusted_cert_with_local_key_id_and_named_chain_certs_have_clean_ownership() {
     assert_eq!(writable.sources[0].len(), 2);
     assert_eq!(writable.sources[1].len(), 1);
 }
+
+#[test]
+fn octet_string_and_encrypted_content_borrow_der_and_support_ber() {
+    use std::borrow::Cow;
+
+    let payload = b"hello pkcs12 world";
+    let primitive = der::octet_string(payload);
+    let mut reader = Reader::new(&primitive);
+    let borrowed = read_octet_string_cow(&mut reader).unwrap();
+    assert!(matches!(borrowed, Cow::Borrowed(bytes) if bytes == payload));
+
+    // BER constructed OCTET STRING (definite length) concatenates segments.
+    let mut ber_definite = vec![0x24];
+    let chunks = [
+        der::octet_string(b"hello "),
+        der::octet_string(b"pkcs12 world"),
+    ]
+    .concat();
+    ber_definite.push(chunks.len() as u8);
+    ber_definite.extend_from_slice(&chunks);
+    let mut reader = Reader::new(&ber_definite);
+    let owned = read_octet_string_cow(&mut reader).unwrap();
+    assert!(matches!(owned, Cow::Owned(ref bytes) if bytes == payload));
+
+    // Non-OCTET-STRING and excessive BER nesting depth are rejected.
+    assert!(read_octet_string_cow(&mut Reader::new(&der::integer(&[1]))).is_err());
+    let mut deep = der::octet_string(b"x");
+    for _ in 0..=65 {
+        let mut wrapped = vec![0x24, 0x80];
+        wrapped.extend_from_slice(&deep);
+        wrapped.extend_from_slice(&[0x00, 0x00]);
+        deep = wrapped;
+    }
+    assert!(read_octet_string_cow(&mut Reader::new(&deep)).is_err());
+
+    // DER primitive [0] IMPLICIT OCTET STRING is borrowed without copying.
+    let der_implicit = der::implicit(0, false, payload);
+    let mut reader = Reader::new(&der_implicit);
+    let ct = read_encrypted_content(&mut reader).ok().unwrap();
+    assert!(matches!(ct, Cow::Borrowed(bytes) if bytes == payload));
+
+    // Unencrypted PKCS7_DATA safe encoded as BER constructed OCTET STRING still reads.
+    let safe_contents = encode_safe_contents(&[secret_bag()]);
+    let (first, second) = safe_contents.split_at(safe_contents.len() / 2);
+    let mut ber_safe = vec![0x24, 0x80];
+    ber_safe.extend(der::octet_string(first));
+    ber_safe.extend(der::octet_string(second));
+    ber_safe.extend([0x00, 0x00]);
+    let data_oid = ObjectIdentifier::new(oid::OID_PKCS7_DATA).unwrap();
+    let safe = ContentInfo {
+        content_type: data_oid.clone(),
+        content: ber_safe,
+    };
+    let pfx = Pfx {
+        version: 3,
+        auth_safe: ContentInfo {
+            content_type: data_oid,
+            content: der::octet_string(&der::sequence(&safe.encode())),
+        },
+        mac: None,
+    }
+    .encode();
+    let verified = parse(&pfx).unwrap().verify("changeit").unwrap();
+    assert!(!verified.incomplete);
+    assert_eq!(verified.entries.len(), 1);
+    assert_eq!(verified.entries[0].alias, "secret");
+
+    // secret_info borrows DER and also handles BER constructed OCTET STRING.
+    let kind = ObjectIdentifier::new(oid::OID_PKCS12_SHROUDED_KEY_BAG).unwrap();
+    let aes = pbes2(Pbes2Cipher::Aes256Cbc { iv: vec![3; 16] });
+    let raw_der = EncryptedPrivateKeyInfo {
+        algorithm: aes.to_algorithm(),
+        encrypted_data: vec![1, 2, 3, 4, 5, 6, 7, 8],
+    }
+    .encode();
+    let der_value = der::explicit(0, &der::octet_string(&raw_der));
+    let expected = secret_info(&kind, &der_value).unwrap();
+    let (first, second) = raw_der.split_at(raw_der.len() / 2);
+    let mut ber_secret = vec![0x24, 0x80];
+    ber_secret.extend(der::octet_string(first));
+    ber_secret.extend(der::octet_string(second));
+    ber_secret.extend([0x00, 0x00]);
+    let ber_value = der::explicit(0, &ber_secret);
+    let parsed_ber = secret_info(&kind, &ber_value).unwrap();
+    assert_eq!(parsed_ber.encrypted_data, expected.encrypted_data);
+}

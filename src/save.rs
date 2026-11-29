@@ -489,10 +489,9 @@ impl Document {
         let (data, read_back) = match self {
             Self::Jks { writable, password } => {
                 let data = writable.encode(password);
-                let read_back = keystore::parse(data.clone())
+                let read_back = keystore::parse_borrowed(&data)
                     .ok()
-                    .and_then(|keystore| keystore.open(password).ok())
-                    .map(|(read, _)| read);
+                    .and_then(|keystore| keystore.verify(password).ok());
                 (data, read_back)
             }
             Self::Pkcs12(writable) => {
@@ -844,7 +843,7 @@ impl Document {
     /// Opens keystore `data` with its password, as a file is opened.
     fn open(data: &[u8], password: &str) -> Option<(Vec<KeystoreEntry>, Self)> {
         if keystore::has_magic(data) {
-            let (entries, writable) = keystore::parse(data.to_vec()).ok()?.open(password).ok()?;
+            let (entries, writable) = keystore::parse_borrowed(data).ok()?.open(password).ok()?;
             Some((entries, Self::jks(writable, password)))
         } else {
             let (verified, writable) = pkcs12::parse(data).ok()?.open(password).ok()?;
@@ -1190,7 +1189,7 @@ mod tests {
     use ratatui::crossterm::event::KeyModifiers;
 
     fn open(data: &[u8], password: &str) -> (Vec<KeystoreEntry>, Document) {
-        let (entries, writable) = keystore::parse(data.to_vec())
+        let (entries, writable) = keystore::parse_borrowed(data)
             .unwrap()
             .open(password)
             .ok()
