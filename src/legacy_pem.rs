@@ -139,7 +139,7 @@ pub struct EncryptedLegacyKey {
 
 impl EncryptedLegacyKey {
     /// Validates the headers and ciphertext framing of an encrypted legacy PEM block.
-    pub fn parse(block: PemKeyBlock) -> Result<Self, String> {
+    pub fn parse(mut block: PemKeyBlock) -> Result<Self, String> {
         let Some(kind) = KeyKind::from_label(&block.label) else {
             return Err(format!(
                 "holds an encrypted '{}' block, which is not supported; convert the key to PKCS #8 first",
@@ -168,7 +168,7 @@ impl EncryptedLegacyKey {
             kind,
             cipher,
             iv,
-            ciphertext: block.data.to_vec(),
+            ciphertext: std::mem::take(&mut *block.data),
         })
     }
 

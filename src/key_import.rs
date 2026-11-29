@@ -100,12 +100,12 @@ pub fn find(data: &[u8]) -> Result<Option<Found>, String> {
             return Err(malformed());
         }
         let label = block.label;
-        let key = block.data;
+        let mut key = block.data;
         match label.as_str() {
             "PRIVATE KEY" if pkcs12::is_private_key_info(&key) => Ok(Some(Found::Key(key))),
-            "ENCRYPTED PRIVATE KEY" if EncryptedPrivateKeyInfo::parse(&key).is_ok() => {
-                Ok(Some(Found::Locked(Locked::Encrypted(key.to_vec()))))
-            }
+            "ENCRYPTED PRIVATE KEY" if EncryptedPrivateKeyInfo::parse(&key).is_ok() => Ok(Some(
+                Found::Locked(Locked::Encrypted(std::mem::take(&mut *key))),
+            )),
             "RSA PRIVATE KEY" => Ok(Some(Found::Key(legacy_pem::wrap_pkcs8(
                 oid::OID_RSA_ENCRYPTION,
                 &der::null(),

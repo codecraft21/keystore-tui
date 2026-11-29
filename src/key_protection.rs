@@ -240,12 +240,12 @@ pub(crate) fn jceks_decrypt(
     let (salt, iterations) = (|| {
         let mut reader = Reader::new(parameters);
         let mut sequence = reader.read_sequence()?;
-        let salt = sequence.read_octet_string()?.to_vec();
+        let salt = sequence.read_octet_string()?;
         let iterations = sequence.read_integer_i64()?;
         Ok::<_, crown::error::CryptoError>((salt, iterations))
     })()
     .map_err(|_| Error::Unsupported)?;
-    let salt: [u8; 8] = salt.try_into().map_err(|_| Error::Unsupported)?;
+    let salt = <[u8; 8]>::try_from(salt).map_err(|_| Error::Unsupported)?;
     let iterations = u32::try_from(iterations)
         .ok()
         .filter(|count| (1..=MAX_JCEKS_ITERATIONS).contains(count))
