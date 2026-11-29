@@ -637,9 +637,12 @@ impl<'a> Reader<'a> {
         if version == VERSION_02 {
             let len = u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize;
             let bytes = self.take(len)?;
-            if !bytes.eq_ignore_ascii_case(CERTIFICATE_TYPE.as_bytes())
-                && !decode_modified_utf8(bytes)?.eq_ignore_ascii_case(CERTIFICATE_TYPE)
-            {
+            let supported = if bytes.is_ascii() {
+                bytes.eq_ignore_ascii_case(CERTIFICATE_TYPE.as_bytes())
+            } else {
+                decode_modified_utf8(bytes)?.eq_ignore_ascii_case(CERTIFICATE_TYPE)
+            };
+            if !supported {
                 return Err(Error::Invalid(
                     "unsupported certificate type in keystore data",
                 ));
@@ -862,6 +865,12 @@ mod tests {
             (
                 VERSION_02,
                 Some(&b""[..]),
+                &b"cert"[..],
+                "unsupported certificate type",
+            ),
+            (
+                VERSION_02,
+                Some(&b"\xc3\xa9"[..]),
                 &b"cert"[..],
                 "unsupported certificate type",
             ),
@@ -1359,6 +1368,19 @@ mod tests {
             ENCODED_CERTIFICATE_TYPE,
             encode_string(CERTIFICATE_TYPE).unwrap().as_slice()
         );
+    }
+
+    #[test]
+    fn accepts_non_ascii_modified_utf8_certificate_type() {
+        // Java's DataInput.readUTF accepts overlong two-byte encodings (here
+        // C1 98 for 'X' and C1 B8 for 'x').
+        for cert_type in [&b"\xc1\x98.509"[..], &b"\xc1\xb8.509"[..]] {
+            let mut data = Builder::new(VERSION_02, 1);
+            data.entry_header(TRUSTED_CERT_TAG, b"cert");
+            data.raw_string(cert_type);
+            data.payload(b"opaque synthetic certificate");
+            assert_eq!(load_entries(&data.finish(""), "").unwrap(), [cert("cert")]);
+        }
     }
 
     #[test]
