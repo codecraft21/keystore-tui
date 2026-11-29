@@ -812,14 +812,20 @@ impl App {
             details.draw(frame);
             return;
         }
-        let shortcuts = self.shortcuts(frame.area().width);
-        let [content, status, path_area, help] = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Length(shortcuts.len() as u16),
-        ])
-        .areas(frame.area());
+        let [content, status, path_area, help] = {
+            let shortcuts = self.shortcuts(frame.area().width);
+            let areas = Layout::vertical([
+                Constraint::Min(3),
+                Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(shortcuts.len() as u16),
+            ])
+            .areas(frame.area());
+            if self.file_picker.is_none() {
+                frame.render_widget(Paragraph::new(shortcuts), areas[3]);
+            }
+            areas
+        };
 
         if let Some(prompt) = &self.password_prompt {
             let masked = "*".repeat(prompt.password.0.chars().count());
@@ -1013,7 +1019,6 @@ impl App {
                 picker.draw(frame);
             }
         } else if let Some(selection) = &mut self.copying {
-            frame.render_widget(Paragraph::new(shortcuts), help);
             let error = self.message.as_ref().map(|(message, _)| message.as_str());
             selection.draw(frame, error);
         } else if let Some(form) = self.generating.as_ref().or(self
@@ -1022,28 +1027,23 @@ impl App {
             .filter(|request| request.naming.is_none())
             .map(|request| &request.form))
         {
-            frame.render_widget(Paragraph::new(shortcuts), help);
             let form_area = Rect {
                 height: frame.area().height.saturating_sub(help.height),
                 ..frame.area()
             };
             form.draw(frame, form_area);
         } else if let Some(signing) = self.signing.as_ref().filter(|s| s.naming.is_none()) {
-            frame.render_widget(Paragraph::new(shortcuts), help);
             let form_area = Rect {
                 height: frame.area().height.saturating_sub(help.height),
                 ..frame.area()
             };
             signing.form.draw(frame, form_area);
         } else if let Some(revoking) = self.revoking.as_ref().filter(|r| r.naming.is_none()) {
-            frame.render_widget(Paragraph::new(shortcuts), help);
             let form_area = Rect {
                 height: frame.area().height.saturating_sub(help.height),
                 ..frame.area()
             };
             revoking.form.draw(frame, form_area);
-        } else {
-            frame.render_widget(Paragraph::new(shortcuts), help);
         }
         if let Some(job) = &self.generation {
             job.draw(frame);
@@ -1051,7 +1051,7 @@ impl App {
     }
 
     /// The bottom lines: the shortcuts, or the "save as" name being typed.
-    fn shortcuts(&self, width: u16) -> Vec<Line<'static>> {
+    fn shortcuts(&self, width: u16) -> Vec<Line<'_>> {
         const LIST: &str = "o Open file | Enter Details | Up/Down j/k Scroll | / Filter | s Sort | q / Esc / Ctrl+C Quit";
         if self.generation.is_some() {
             vec![generate::SHORTCUTS.into()]

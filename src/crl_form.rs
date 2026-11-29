@@ -279,7 +279,7 @@ impl CrlForm {
         frame.render_widget(Paragraph::new(rows.collect::<Vec<_>>()), fields);
         frame.render_widget(Paragraph::new(format!(" {}", self.hint())), hint);
         frame.render_widget(
-            Paragraph::new(self.error.clone().unwrap_or_default())
+            Paragraph::new(self.error.as_deref().unwrap_or_default())
                 .style(Style::default().fg(Color::Red))
                 .wrap(Wrap { trim: false }),
             error,

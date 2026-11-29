@@ -84,6 +84,7 @@ fn is_supported(path: &Path) -> bool {
 pub(crate) struct FilePicker {
     directory: PathBuf,
     entries: Vec<Entry>,
+    has_files: bool,
     /// Typed name prefix; entries not starting with it are hidden.
     filter: String,
     /// Indices into `entries` that are listed; `selection` indexes this.
@@ -108,6 +109,7 @@ impl FilePicker {
     fn list(directory: &Path, all_files: bool) -> io::Result<Self> {
         let directory = crate::canonical_path::canonicalize(directory)?;
         let mut entries = Vec::new();
+        let mut has_files = false;
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
             // Entries whose type cannot be found, such as broken links, are not listed.
@@ -117,6 +119,7 @@ impl FilePicker {
             let path = entry.path();
             let is_directory = file_type.is_dir();
             if is_directory || (file_type.is_file() && (all_files || is_supported(&path))) {
+                has_files |= !is_directory;
                 entries.push(Entry::new(path, is_directory, false));
             }
         }
@@ -137,6 +140,7 @@ impl FilePicker {
             directory,
             visible: (0..entries.len()).collect(),
             entries,
+            has_files,
             filter: String::new(),
             selection,
             error: None,
@@ -336,7 +340,7 @@ impl FilePicker {
         } else if !self.filter.is_empty() && self.visible.is_empty() {
             no_match = format!("No entries start with \"{}\".", self.filter);
             (no_match.as_str(), Color::Gray)
-        } else if !self.entries.iter().any(|entry| !entry.is_directory) {
+        } else if !self.has_files {
             (
                 "No keystore (.jks, .jceks, .p12, .pfx, cacerts, jssecacerts) or certificate (.pem, .crt, .cer, .der, .p7b, .p7c, .csr, .p10, .crl) files in this directory.",
                 Color::Gray,
@@ -387,10 +391,12 @@ mod tests {
                 false,
             )
         }));
+        let has_files = entries.iter().any(|entry| !entry.is_directory);
         FilePicker {
             directory,
             visible: (0..entries.len()).collect(),
             entries,
+            has_files,
             filter: String::new(),
             selection: ListState::default().with_selected(Some(1)),
             error: None,
@@ -424,6 +430,7 @@ mod tests {
         let mut picker = FilePicker {
             directory: PathBuf::new(),
             entries: Vec::new(),
+            has_files: false,
             filter: String::new(),
             visible: Vec::new(),
             selection: ListState::default(),

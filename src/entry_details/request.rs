@@ -24,6 +24,8 @@ pub(super) struct RequestView {
     signature: Signature,
     /// The entry's summary of the request's subject and key.
     summary: Option<Summary>,
+    /// The hierarchy label, cached once so drawing does not re-format the subject DN.
+    label: String,
 }
 
 impl RequestView {
@@ -35,27 +37,27 @@ impl RequestView {
                 Signature::Unchecked("the request could not be decoded"),
             ),
         };
+        let label = request
+            .as_ref()
+            .map(|request| certificate::name_text(&request.subject))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Certificate request (unreadable or unnamed)".into());
         Self {
             der: der.to_vec(),
             request,
             signature,
             summary,
+            label,
         }
     }
 
     /// The request's only hierarchy row.
-    pub(super) fn hierarchy_row(&self) -> Row<'static> {
-        let label = self
-            .request
-            .as_ref()
-            .map(|request| certificate::name_text(&request.subject))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Certificate request (unreadable or unnamed)".into());
+    pub(super) fn hierarchy_row(&self) -> Row<'_> {
         let weak = self
             .summary
             .as_ref()
             .is_some_and(|summary| !summary.weaknesses.is_empty());
-        hierarchy_row(label, weak, Some(self.signature))
+        hierarchy_row(self.label.as_str(), weak, Some(self.signature))
     }
 
     /// The detail text after the alias and type.

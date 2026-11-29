@@ -14,25 +14,28 @@ pub(super) struct CrlView {
     pub(super) der: Vec<u8>,
     /// `None` when the list cannot be decoded.
     list: Option<List>,
+    /// The hierarchy label, cached once so drawing does not re-format the issuer DN.
+    label: String,
 }
 
 impl CrlView {
     pub(super) fn new(der: &[u8]) -> Self {
-        Self {
-            der: der.to_vec(),
-            list: List::parse(der).ok(),
-        }
-    }
-
-    /// The list's only hierarchy row. Its signature is not checked.
-    pub(super) fn hierarchy_row(&self) -> Row<'static> {
-        let label = self
-            .list
+        let list = List::parse(der).ok();
+        let label = list
             .as_ref()
             .map(|list| certificate::name_text(&list.issuer))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Revocation list (unreadable or unnamed)".into());
-        hierarchy_row(label, false, None)
+        Self {
+            der: der.to_vec(),
+            list,
+            label,
+        }
+    }
+
+    /// The list's only hierarchy row. Its signature is not checked.
+    pub(super) fn hierarchy_row(&self) -> Row<'_> {
+        hierarchy_row(self.label.as_str(), false, None)
     }
 
     /// The detail text after the alias and type.
