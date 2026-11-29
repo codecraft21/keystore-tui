@@ -368,9 +368,11 @@ impl App {
             &mut rng,
         )?;
         rng.check()?;
-        let mut items = vec![certificate];
+        let mut items =
+            Vec::with_capacity(1 + usize::from(*with_chain) * entry.certificates().len());
+        items.push(certificate.as_slice());
         if *with_chain {
-            items.extend_from_slice(entry.certificates());
+            items.extend(entry.certificates().iter().map(Vec::as_slice));
         }
         export::save(path, &items, Scope::Certificate)?;
         Ok(format!(
