@@ -44,7 +44,7 @@ fn example_fixture_has_twenty_certificates_and_two_expired_entries() {
         ));
         let summary = entry.certificate.as_ref().unwrap();
         assert_eq!(summary.algorithm, "EC");
-        assert_eq!(summary.key_size, Some(256));
+        assert_eq!(summary.key_size(), Some(256));
         if entry_list::expiry_status(summary, now) == ExpiryStatus::Expired {
             expired.push(entry.alias.as_str());
         }

@@ -17,9 +17,9 @@ pub struct Summary {
     pub subject: String,
     pub algorithm: String,
     /// `None` when the size is unknown or not meaningful for the algorithm.
-    pub key_size: Option<u32>,
+    key_size: Option<u32>,
     /// `None` for a certificate request, which has no validity period.
-    pub not_after: Option<Asn1Time>,
+    not_after: Option<Asn1Time>,
     /// Weak key or signature choices, in that order; empty when none are found.
     pub weaknesses: Vec<security::Weakness>,
     key_size_text: Option<String>,
@@ -46,6 +46,17 @@ impl Summary {
             key_size_text,
             expiry_text,
         }
+    }
+
+    /// `None` when the size is unknown or not meaningful for the algorithm.
+    #[cfg(test)]
+    pub fn key_size(&self) -> Option<u32> {
+        self.key_size
+    }
+
+    /// `None` for a certificate request, which has no validity period.
+    pub fn not_after(&self) -> Option<Asn1Time> {
+        self.not_after
     }
 
     /// The key size, or "-" when it is unknown.
@@ -278,7 +289,7 @@ mod tests {
         ] {
             let summary = summarize(&certificate(algorithm, key, &expiry)).unwrap();
             assert_eq!(summary.algorithm, name);
-            assert_eq!(summary.key_size, size, "{name}");
+            assert_eq!(summary.key_size(), size, "{name}");
             let expected_size_text = size.map_or_else(|| "-".into(), |bits| format!("{bits} bits"));
             assert_eq!(summary.key_size_text(), expected_size_text, "{name}");
             assert_eq!(summary.expiry_text(), "2051-02-03");
@@ -344,7 +355,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(summary.algorithm, "EC");
-        assert_eq!(summary.key_size, Some(192));
+        assert_eq!(summary.key_size(), Some(192));
         assert_eq!(
             summary.weaknesses,
             [security::Weakness::ShortKey {

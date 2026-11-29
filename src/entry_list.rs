@@ -42,7 +42,7 @@ pub fn expiry_status(summary: &Summary, now: i64) -> ExpiryStatus {
     if summary.is_expired(now) {
         ExpiryStatus::Expired
     } else if summary
-        .not_after
+        .not_after()
         .is_some_and(|time| time.to_unix() <= now.saturating_add(EXPIRY_WARNING_SECONDS))
     {
         ExpiryStatus::ExpiringSoon
@@ -94,7 +94,7 @@ pub fn visible_entries(entries: &[KeystoreEntry], filter: &str, order: SortOrder
             entries[index]
                 .certificate
                 .as_ref()
-                .and_then(|summary| summary.not_after)
+                .and_then(Summary::not_after)
                 .map_or((true, 0), |time| (false, time.to_unix()))
         });
     }
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn classifies_expiry_with_a_thirty_day_warning_window() {
         let summary = fixture_summary();
-        let expiry = summary.not_after.unwrap().to_unix();
+        let expiry = summary.not_after().unwrap().to_unix();
         for (now, status) in [
             (expiry - EXPIRY_WARNING_SECONDS - 1, ExpiryStatus::Valid),
             (expiry - EXPIRY_WARNING_SECONDS, ExpiryStatus::ExpiringSoon),

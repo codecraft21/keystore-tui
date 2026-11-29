@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(verify_request(&der), Signature::Verified);
         let summary = summarize(&der).unwrap();
         assert_eq!(
-            (summary.algorithm.as_str(), summary.key_size),
+            (summary.algorithm.as_str(), summary.key_size()),
             ("EC", Some(256))
         );
         assert_eq!(summary.expiry_text(), "-");
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(verify_request(OPENSSL_REQUEST_DER), Signature::Verified);
         let summary = summarize(OPENSSL_REQUEST_DER).unwrap();
         assert_eq!(
-            (summary.algorithm.as_str(), summary.key_size),
+            (summary.algorithm.as_str(), summary.key_size()),
             ("RSA", Some(2048))
         );
     }
