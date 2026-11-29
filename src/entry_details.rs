@@ -637,17 +637,21 @@ impl EntryDetails {
             );
             return;
         }
-        let footer = self.footer(shortcuts, area.width);
-        let footer_height = u16::try_from(footer.line_count(area.width))
-            .unwrap_or(u16::MAX)
-            .min(area.height / 2);
-        let [header, content, path_area, footer_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(footer_height),
-        ])
-        .areas(area);
+        let [header, content, path_area, _footer_area] = {
+            let footer = self.footer(shortcuts, area.width);
+            let footer_height = u16::try_from(footer.line_count(area.width))
+                .unwrap_or(u16::MAX)
+                .min(area.height / 2);
+            let areas = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(0),
+                Constraint::Length(1),
+                Constraint::Length(footer_height),
+            ])
+            .areas(area);
+            frame.render_widget(footer, areas[3]);
+            areas
+        };
         frame.render_widget(
             Paragraph::new(format!("{} — {}", self.alias, self.kind))
                 .blue()
@@ -727,15 +731,14 @@ impl EntryDetails {
         self.max_scroll = max_scroll;
         self.scroll = scroll;
         frame.render_widget(path_bar::line(&self.path), path_area);
-        frame.render_widget(footer, footer_area);
     }
 
     /// The export result, then either the export name being typed or the shortcuts.
-    fn footer(&self, shortcuts: &'static str, width: u16) -> Paragraph<'static> {
+    fn footer(&self, shortcuts: &'static str, width: u16) -> Paragraph<'_> {
         let mut lines = Vec::new();
         if let Some((message, failed)) = &self.message {
             let color = if *failed { Color::Red } else { Color::Green };
-            lines.push(Line::from(message.clone()).fg(color));
+            lines.push(Line::from(message.as_str()).fg(color));
         }
         if let Some(prompt) = &self.export {
             lines.push(crate::path_input::line(

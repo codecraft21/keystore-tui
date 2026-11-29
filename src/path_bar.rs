@@ -3,13 +3,16 @@
 
 use std::path::{self, Component, Path, PathBuf};
 
-use ratatui::{style::Stylize, text::Line};
+use ratatui::{
+    style::Stylize,
+    text::{Line, Span},
+};
 
 /// The status bar's `Path: '<path>'`, with the path itself in blue.
-pub fn line(path: &Path) -> Line<'static> {
+pub fn line(path: &Path) -> Line<'_> {
     Line::from(vec![
         "Path: '".into(),
-        path.display().to_string().blue(),
+        Span::raw(path.to_string_lossy()).blue(),
         "'".into(),
     ])
 }

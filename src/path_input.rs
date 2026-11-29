@@ -73,7 +73,7 @@ impl PathInput {
     /// The text in at most `width` columns, scrolled to keep the cursor in
     /// view, with the character under the cursor (a space at the end) shown
     /// reversed.
-    pub fn spans(&self, width: usize) -> Vec<Span<'static>> {
+    pub fn spans(&self, width: usize) -> [Span<'_>; 3] {
         let width = width.max(1);
         let under = self.text[self.cursor..].chars().next();
         let cursor_width = under.map_or(1, |ch| char_width(ch).max(1));
@@ -99,11 +99,15 @@ impl PathInput {
             used += w;
             end += ch.len_utf8();
         }
-        let under = under.map_or_else(|| " ".to_owned(), String::from);
-        vec![
-            Span::raw(self.text[start..self.cursor].to_owned()),
+        let under = if under.is_some() {
+            &self.text[self.cursor..after_start]
+        } else {
+            " "
+        };
+        [
+            Span::raw(&self.text[start..self.cursor]),
             Span::raw(under).reversed(),
-            Span::raw(self.text[after_start..end].to_owned()),
+            Span::raw(&self.text[after_start..end]),
         ]
     }
 }
@@ -158,11 +162,10 @@ pub fn pad_to_width(text: &str, width: usize) -> String {
 }
 
 /// `label` followed by `input`, scrolled to fit in `width` columns.
-pub fn line(label: Span<'static>, input: &PathInput, width: u16) -> Line<'static> {
+pub fn line<'a>(label: Span<'a>, input: &'a PathInput, width: u16) -> Line<'a> {
     let rest = usize::from(width).saturating_sub(label.width());
-    let mut spans = vec![label];
-    spans.extend(input.spans(rest));
-    Line::from(spans)
+    let [before, cursor, after] = input.spans(rest);
+    Line::from(vec![label, before, cursor, after])
 }
 
 impl Deref for PathInput {

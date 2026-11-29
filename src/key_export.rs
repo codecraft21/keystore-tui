@@ -33,16 +33,17 @@ impl Format {
     /// `.p8` and `.der` the key in DER, and any other name PEM with the
     /// certificates. Case is ignored.
     pub fn from_name(path: &Path) -> Self {
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match extension.as_str() {
-            "p12" | "pfx" => Self::Pkcs12,
-            "key" => Self::PemKey,
-            "p8" | "der" => Self::DerKey,
-            _ => Self::PemPair,
+        let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+            return Self::PemPair;
+        };
+        if extension.eq_ignore_ascii_case("p12") || extension.eq_ignore_ascii_case("pfx") {
+            Self::Pkcs12
+        } else if extension.eq_ignore_ascii_case("key") {
+            Self::PemKey
+        } else if extension.eq_ignore_ascii_case("p8") || extension.eq_ignore_ascii_case("der") {
+            Self::DerKey
+        } else {
+            Self::PemPair
         }
     }
 

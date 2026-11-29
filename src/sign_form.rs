@@ -7,7 +7,7 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     style::{Color, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 
@@ -29,18 +29,30 @@ const HEIGHT: u16 = 16;
 const ROWS: usize = 7;
 /// Where the values start in a row.
 const VALUE_COLUMN: usize = 22;
+/// Spaces for padding the selected row to the inner width without allocating.
+const PADDING: &str = match std::str::from_utf8(&[b' '; (WIDTH - 2) as usize]) {
+    Ok(spaces) => spaces,
+    Err(_) => unreachable!(),
+};
+
+/// A requested extension offered by the form, with its immutable display label.
+struct RequestedExtension {
+    extension: Extension,
+    copied: bool,
+    label: String,
+}
 
 /// A form asking how the request of `subject` is signed.
 pub struct SignForm {
     title: String,
-    subject: String,
-    public_key: String,
+    subject_line: String,
+    public_key_line: String,
     days: String,
     serial: String,
     /// Whether the file also holds the signer's chain.
     with_chain: bool,
     /// The requested extensions, and whether the certificate gets each.
-    extensions: Vec<(Extension, bool)>,
+    extensions: Vec<RequestedExtension>,
     selected: usize,
     error: Option<String>,
 }
@@ -58,7 +70,7 @@ impl SignForm {
     /// set, an extension is taken once, and one that cannot be read is
     /// never copied.
     pub fn new(title: String, subject: String, public_key: String, asked: &[Extension]) -> Self {
-        let mut extensions: Vec<(Extension, bool)> = Vec::new();
+        let mut extensions: Vec<RequestedExtension> = Vec::new();
         for extension in asked {
             let Some(id) = &extension.oid else {
                 continue;
@@ -67,19 +79,38 @@ impl SignForm {
                 || id.matches(oid::OID_AUTHORITY_KEY_IDENTIFIER);
             let repeated = extensions
                 .iter()
-                .any(|(listed, _)| listed.oid == extension.oid);
+                .any(|listed| listed.extension.oid == extension.oid);
             if !set_by_issuer && !repeated {
                 // Making a certificate authority is not left to its request.
                 let authority = id.matches(oid::OID_BASIC_CONSTRAINTS)
                     && crown::x509::extensions::BasicConstraints::parse(&extension.value)
                         .map_or(true, |constraints| constraints.ca);
-                extensions.push((extension.clone(), !authority));
+                let name = extensions::name(id).map_or_else(
+                    || extension.title(),
+                    |name| {
+                        if extension.critical {
+                            format!("{name} [critical]")
+                        } else {
+                            name.into()
+                        }
+                    },
+                );
+                let label = format!("{name}: {}", extension.lines.join(", "));
+                extensions.push(RequestedExtension {
+                    extension: extension.clone(),
+                    copied: !authority,
+                    label,
+                });
             }
         }
         Self {
             title: extensions::printable(&title),
-            subject: extensions::printable(&subject),
-            public_key: extensions::printable(&public_key),
+            subject_line: format!(" {:<20} {}", "Subject", extensions::printable(&subject)),
+            public_key_line: format!(
+                " {:<20} {}",
+                "Public key",
+                extensions::printable(&public_key)
+            ),
             days: "365".into(),
             serial: String::new(),
             with_chain: true,
@@ -124,7 +155,7 @@ impl SignForm {
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
                 ) {
                     match row.checked_sub(FIELDS) {
-                        Some(index) => self.extensions[index].1 ^= true,
+                        Some(index) => self.extensions[index].copied ^= true,
                         None => self.with_chain ^= true,
                     }
                 }
@@ -165,10 +196,14 @@ impl SignForm {
             extensions: self
                 .extensions
                 .iter()
-                .filter(|(_, copied)| *copied)
-                .filter_map(|(extension, _)| {
-                    let id = extension.oid.clone()?;
-                    Some(Signed::new(id, extension.critical, extension.value.clone()))
+                .filter(|item| item.copied)
+                .filter_map(|item| {
+                    let id = item.extension.oid.clone()?;
+                    Some(Signed::new(
+                        id,
+                        item.extension.critical,
+                        item.extension.value.clone(),
+                    ))
                 })
                 .collect(),
         })
@@ -212,85 +247,83 @@ impl SignForm {
         ])
         .areas(inner);
         let width = usize::from(inner.width);
-        let clipped = |text: &str| crate::path_input::head_fit(text, width).to_owned();
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(clipped(&format!(" {:<20} {}", "Subject", self.subject))),
-                Line::from(clipped(&format!(
-                    " {:<20} {}",
-                    "Public key", self.public_key
-                ))),
+                Line::from(crate::path_input::head_fit(&self.subject_line, width)),
+                Line::from(crate::path_input::head_fit(&self.public_key_line, width)),
             ]),
             request,
         );
-        let rows = (0..self.rows()).map(|row| {
-            let selected = row == self.selected;
-            let cursor = if selected { "_" } else { "" };
-            let text = match row {
-                DAYS => {
-                    let room = width - VALUE_COLUMN - cursor.len();
-                    let shown = crate::path_input::tail_fit(&self.days, room);
-                    format!(" {:<20} {shown}{cursor}", "Valid for (days)")
-                }
-                SERIAL => {
-                    // Show the end of a serial number too long for the row.
-                    let room = width - VALUE_COLUMN - cursor.len();
-                    let shown = crate::path_input::tail_fit(&self.serial, room);
-                    format!(" {:<20} {shown}{cursor}", "Serial number (hex)")
-                }
-                SAVE => format!(
-                    " {:<20} < {} >",
-                    "Save",
-                    if self.with_chain {
-                        "Certificate and the signer's chain"
-                    } else {
-                        "Certificate only"
-                    }
-                ),
-                _ => {
-                    let (extension, copied) = &self.extensions[row - FIELDS];
-                    let name = extension
-                        .oid
-                        .as_ref()
-                        .and_then(extensions::name)
-                        .map_or_else(
-                            || extension.title(),
-                            |name| {
-                                if extension.critical {
-                                    format!("{name} [critical]")
-                                } else {
-                                    name.into()
-                                }
-                            },
-                        );
-                    let mark = if *copied { 'x' } else { ' ' };
-                    format!(" [{mark}] {name}: {}", extension.lines.join(", "))
-                }
-            };
-            let text = clipped(&text);
-            if selected {
-                Line::styled(
-                    crate::path_input::pad_to_width(&text, width),
-                    Style::default()
-                        .fg(Color::Rgb(0, 0, 0))
-                        .bg(Color::Rgb(175, 255, 255))
-                        .bold(),
-                )
-            } else {
-                Line::from(text)
-            }
-        });
-        // Keep the selected row in view.
+        // Keep the selected row in view, building only the visible rows.
         let skipped = (self.selected + 1).saturating_sub(ROWS);
+        let visible_end = (skipped + ROWS).min(self.rows());
+        let selected_style = Style::default()
+            .fg(Color::Rgb(0, 0, 0))
+            .bg(Color::Rgb(175, 255, 255))
+            .bold();
+        let rows: Vec<Line<'_>> = (skipped..visible_end)
+            .map(|row| {
+                let selected = row == self.selected;
+                let cursor = if selected { "_" } else { "" };
+                let mut line = match row {
+                    DAYS => {
+                        let room = width - VALUE_COLUMN - cursor.len();
+                        let shown = crate::path_input::tail_fit(&self.days, room);
+                        Line::from(vec![
+                            Span::raw(" Valid for (days)     "),
+                            Span::raw(shown),
+                            Span::raw(cursor),
+                        ])
+                    }
+                    SERIAL => {
+                        // Show the end of a serial number too long for the row.
+                        let room = width - VALUE_COLUMN - cursor.len();
+                        let shown = crate::path_input::tail_fit(&self.serial, room);
+                        Line::from(vec![
+                            Span::raw(" Serial number (hex)  "),
+                            Span::raw(shown),
+                            Span::raw(cursor),
+                        ])
+                    }
+                    SAVE => Line::from(crate::path_input::head_fit(
+                        if self.with_chain {
+                            " Save                 < Certificate and the signer's chain >"
+                        } else {
+                            " Save                 < Certificate only >"
+                        },
+                        width,
+                    )),
+                    _ => {
+                        let item = &self.extensions[row - FIELDS];
+                        let prefix = if item.copied { " [x] " } else { " [ ] " };
+                        let label =
+                            crate::path_input::head_fit(&item.label, width.saturating_sub(5));
+                        Line::from(vec![Span::raw(prefix), Span::raw(label)])
+                    }
+                };
+                if selected {
+                    let pad = width.saturating_sub(line.width());
+                    if pad > 0 {
+                        line.spans.push(Span::raw(&PADDING[..pad]));
+                    }
+                    line.style(selected_style)
+                } else {
+                    line
+                }
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(rows), fields);
         frame.render_widget(
-            Paragraph::new(rows.collect::<Vec<_>>()).scroll((skipped as u16, 0)),
-            fields,
+            Paragraph::new(Line::from(vec![Span::raw(" "), Span::raw(self.hint())])),
+            hint,
         );
-        frame.render_widget(Paragraph::new(format!(" {}", self.hint())), hint);
         frame.render_widget(
-            Paragraph::new(format!(" {}", self.error.as_deref().unwrap_or_default()))
-                .style(Style::default().fg(Color::Red))
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::raw(self.error.as_deref().unwrap_or_default()),
+            ]))
+            .style(Style::default().fg(Color::Red))
+            .wrap(Wrap { trim: false }),
             error,
         );
     }
