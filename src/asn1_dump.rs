@@ -709,6 +709,11 @@ mod tests {
             (&[0x12, 0x03, b'1', b'2', b'3'], "NumericString \"123\""),
             (&[0x12, 0x01, 0x00], "NumericString 00"),
             (&[0x14, 0x02, b'h', b'i'], "TeletexString \"hi\""),
+            (b"\x16\x03abc", "IA5String \"abc\""),
+            (
+                b"\x18\x0f20500101000000Z",
+                "GeneralizedTime 2050-01-01 00:00:00 UTC (\"20500101000000Z\")",
+            ),
             (&[0x1a, 0x01, b'v'], "VisibleString \"v\""),
             (&[0x1e, 0x02, 0x00, b'A'], "BMPString \"A\""),
             (&[0x1c, 0x04, 0, 0, 0, b'A'], "UniversalString 00:00:00:41"),
