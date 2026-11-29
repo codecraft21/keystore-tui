@@ -3,7 +3,10 @@
 //! result to the open keystore once its form is filled in.
 use std::{
     fmt::Write as _,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -198,22 +201,26 @@ fn mr_rounds(bits: usize) -> usize {
     if bits > 2048 { 128 } else { 64 }
 }
 
-/// All primes below 17864 (OpenSSL's trial-division table size).
-fn small_primes() -> Vec<u64> {
-    const LIMIT: usize = 17864;
-    let mut sieve = vec![true; LIMIT];
-    let mut out = Vec::with_capacity(2262);
-    for i in 2..LIMIT {
-        if sieve[i] {
-            out.push(i as u64);
-            let mut j = i * i;
-            while j < LIMIT {
-                sieve[j] = false;
-                j += i;
+/// All odd primes below 17864 (OpenSSL's trial-division table size, excluding 2
+/// because prime candidates are forced odd).
+fn small_primes() -> &'static [u64] {
+    static PRIMES: OnceLock<Vec<u64>> = OnceLock::new();
+    PRIMES.get_or_init(|| {
+        const LIMIT: usize = 17864;
+        let mut sieve = vec![true; LIMIT];
+        let mut out = Vec::with_capacity(2047);
+        for i in (3..LIMIT).step_by(2) {
+            if sieve[i] {
+                out.push(i as u64);
+                let mut j = i * i;
+                while j < LIMIT {
+                    sieve[j] = false;
+                    j += 2 * i;
+                }
             }
         }
-    }
-    out
+        out
+    })
 }
 
 /// Miller-Rabin probabilistic primality test (FIPS 186-4 C.3.1), aborting
@@ -233,11 +240,7 @@ fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl TryRng) -> Result<boo
         s += 1;
     }
     // Witness range: [2, n - 2].
-    let range = ZeroizingBn(
-        n1.sub(&one)
-            .and_then(|v| v.sub(&one))
-            .map_err(|_| NOT_GENERATED.to_owned())?,
-    );
+    let range = ZeroizingBn(n1.sub(&two).map_err(|_| NOT_GENERATED.to_owned())?);
 
     let mont = Montgomery::new(n).map_err(|_| NOT_GENERATED.to_owned())?;
     let one_m = mont.to_mont(&one);
@@ -274,7 +277,6 @@ fn generate_prime(
     primes: &[u64],
     rng: &mut impl TryRng,
 ) -> Result<ZeroizingBn, String> {
-    let one = Bn::one();
     let mut bytes = Zeroizing::new(vec![0u8; bits.div_ceil(8)]);
     let extra = bytes.len() * 8 - bits;
     for _ in 0..MAX_PRIME_CANDIDATES {
@@ -289,8 +291,7 @@ fn generate_prime(
         *bytes.last_mut().unwrap() |= 1;
         let cand = Bn::from_be_bytes(&bytes);
 
-        let cand1 = cand.sub(&one).map_err(|_| NOT_GENERATED.to_owned())?;
-        if cand1.rem_small(e) == 0 {
+        if cand.rem_small(e) == 1 {
             continue;
         }
 
@@ -316,11 +317,11 @@ fn rsa(bits: usize, rng: &mut impl TryRng) -> Result<Key, String> {
     }
     let half = bits / 2;
     let primes = small_primes();
-    let p = generate_prime(half, EXPONENT, &primes, rng)?;
+    let p = generate_prime(half, EXPONENT, primes, rng)?;
     // FIPS 186-4 B.3.3: |p - q| must be large.
     let mut q = None;
     for _ in 0..16 {
-        let candidate = generate_prime(half, EXPONENT, &primes, rng)?;
+        let candidate = generate_prime(half, EXPONENT, primes, rng)?;
         let (lo, hi) = if p.lt(&candidate) {
             (&*p, &*candidate)
         } else {
@@ -863,6 +864,113 @@ mod tests {
             );
             let chains = [vec![der]];
             assert_eq!(matching_chain(&key, &chains), Ok(Some(chains[0].clone())));
+        }
+    }
+
+    #[test]
+    fn small_primes_caches_all_odd_primes_below_limit() {
+        let primes = small_primes();
+        assert!(std::ptr::eq(primes, small_primes()));
+        assert_eq!(primes.first(), Some(&3));
+        assert_eq!(primes.last(), Some(&17863));
+        assert_eq!(primes.len(), 2047);
+
+        let is_prime = |n: u64| {
+            let mut d = 3u64;
+            while d * d <= n {
+                if n.is_multiple_of(d) {
+                    return false;
+                }
+                d += 2;
+            }
+            true
+        };
+        let expected: Vec<u64> = (3..17864u64).step_by(2).filter(|&n| is_prime(n)).collect();
+        assert_eq!(primes, expected.as_slice());
+    }
+
+    #[test]
+    fn generate_prime_skips_candidates_with_p_minus_1_divisible_by_e() {
+        struct PrefixedRng {
+            first: Option<[u8; 8]>,
+            candidate_draws: usize,
+            fallback: Mixed,
+        }
+
+        impl TryRng for PrefixedRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), String> {
+                if let Some(bytes) = self.first.take() {
+                    assert_eq!(out.len(), bytes.len());
+                    self.candidate_draws += 1;
+                    out.copy_from_slice(&bytes);
+                } else {
+                    if out.len() == 8 {
+                        self.candidate_draws += 1;
+                    }
+                    self.fallback.fill_bytes(out);
+                }
+                Ok(())
+            }
+        }
+
+        const E: u64 = 65537;
+        // 64-bit prime with top two bits set, odd, and rejected % E == 1
+        // (so (rejected - 1) % E == 0). Because it is prime, only the exponent
+        // coprimality filter can reject it.
+        const REJECTED: u64 = 0xc000_0000_0002_c003;
+        assert_eq!(REJECTED >> 62, 0b11);
+        assert_eq!(REJECTED % 2, 1);
+        assert_eq!(REJECTED % E, 1);
+
+        let rejected_bn = Bn::from_u64(REJECTED);
+        assert!(
+            small_primes()
+                .iter()
+                .all(|&p| rejected_bn.rem_small(p) != 0),
+            "fixture must pass small-prime trial division"
+        );
+        let mut check_mixed = Mixed(13);
+        let mut check_rng = InfallibleRng(&mut check_mixed);
+        assert_eq!(
+            is_probable_prime(&rejected_bn, 16, &mut check_rng),
+            Ok(true),
+            "fixture must pass Miller-Rabin primality testing"
+        );
+
+        let mut rng = PrefixedRng {
+            first: Some(REJECTED.to_be_bytes()),
+            candidate_draws: 0,
+            fallback: Mixed(7),
+        };
+        let prime = generate_prime(64, E, small_primes(), &mut rng).unwrap();
+        assert!(
+            rng.candidate_draws > 1,
+            "first candidate with cand % e == 1 must be skipped"
+        );
+        assert_ne!(*prime, rejected_bn);
+        assert_eq!(prime.bit_len(), 64);
+        assert!(!prime.is_even());
+        assert_ne!(prime.sub(&Bn::one()).unwrap().rem_small(E), 0);
+        assert!(small_primes().iter().all(|&p| prime.rem_small(p) != 0));
+    }
+
+    #[test]
+    fn is_probable_prime_distinguishes_primes_and_composites() {
+        let mut mixed = Mixed(11);
+        let mut rng = InfallibleRng(&mut mixed);
+        for prime in [5u64, 17, 17863, 65537] {
+            assert_eq!(
+                is_probable_prime(&Bn::from_u64(prime), 16, &mut rng),
+                Ok(true),
+                "{prime} should be probable prime"
+            );
+        }
+        for composite in [0u64, 1, 2, 4, 9, 15, 561, 17863 * 17863] {
+            assert_eq!(
+                is_probable_prime(&Bn::from_u64(composite), 16, &mut rng),
+                Ok(false),
+                "{composite} should not be probable prime"
+            );
         }
     }
 }
