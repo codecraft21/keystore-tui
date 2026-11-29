@@ -221,6 +221,9 @@ pub fn fingerprint(encoding: &[u8], sha1: bool) -> String {
 /// Decimal conversion is O(N^2) in byte length; integers wider than this
 /// (well above RFC 5280's 20-byte limit) fall back to hexadecimal.
 const MAX_DECIMAL_BYTES: usize = 64;
+/// Upper bound on decimal digits for `MAX_DECIMAL_BYTES` unsigned bytes
+/// (`ceil(log10(256)) == 3`, actual max is 155 for 64 bytes).
+const MAX_DECIMAL_DIGITS: usize = MAX_DECIMAL_BYTES * 3;
 
 /// Maximum certificates followed when assembling a descriptive chain.
 pub(crate) const MAX_CHAIN_DEPTH: usize = 32;
@@ -247,41 +250,46 @@ pub(crate) fn serial_text(bytes: &[u8], hex: bool) -> String {
         .position(|&byte| byte != 0)
         .unwrap_or(raw.len().saturating_sub(1));
     let magnitude = &raw[first..];
-    let sign = if negative { "-" } else { "" };
     if hex || magnitude.len() > MAX_DECIMAL_BYTES {
-        return format!(
-            "{sign}0x{}",
-            magnitude
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<String>()
-        );
+        let mut out =
+            String::with_capacity(usize::from(negative) + 2 + magnitude.len().saturating_mul(2));
+        if negative {
+            out.push('-');
+        }
+        out.push_str("0x");
+        for &byte in magnitude {
+            out.push(extensions::HEX_UPPER[(byte >> 4) as usize] as char);
+            out.push(extensions::HEX_UPPER[(byte & 0x0f) as usize] as char);
+        }
+        return out;
     }
-    let mut digits = vec![0u16]; // Little-endian decimal digits.
+    let mut digits = [0u16; MAX_DECIMAL_DIGITS]; // Little-endian decimal digits.
+    let mut len = 1;
     for &byte in magnitude {
         let mut carry = u16::from(byte);
-        for digit in &mut digits {
+        for digit in &mut digits[..len] {
             let value = *digit * 256 + carry;
             *digit = value % 10;
             carry = value / 10;
         }
         while carry != 0 {
-            digits.push(carry % 10);
+            digits[len] = carry % 10;
+            len += 1;
             carry /= 10;
         }
     }
-    format!(
-        "{sign}{}",
-        digits
-            .iter()
-            .rev()
-            .map(|digit| char::from(b'0' + *digit as u8))
-            .collect::<String>()
-    )
+    let mut out = String::with_capacity(usize::from(negative) + len);
+    if negative {
+        out.push('-');
+    }
+    for &digit in digits[..len].iter().rev() {
+        out.push(char::from(b'0' + digit as u8));
+    }
+    out
 }
 
-pub(crate) fn signature_name(id: &ObjectIdentifier) -> String {
-    let names: &[(&[u64], &str)] = &[
+pub(crate) fn known_signature_name(id: &ObjectIdentifier) -> Option<&'static str> {
+    const NAMES: &[(&[u64], &str)] = &[
         (&[1, 2, 840, 113549, 1, 1, 2], "MD2 with RSA"),
         (&[1, 2, 840, 113549, 1, 1, 3], "MD4 with RSA"),
         (&[1, 2, 840, 113549, 1, 1, 4], "MD5 with RSA"),
@@ -304,9 +312,14 @@ pub(crate) fn signature_name(id: &ObjectIdentifier) -> String {
         (&[2, 16, 840, 1, 101, 3, 4, 3, 18], "ML-DSA-65"),
         (&[2, 16, 840, 1, 101, 3, 4, 3, 19], "ML-DSA-87"),
     ];
-    names
+    NAMES
         .iter()
-        .find_map(|(oid, name)| id.matches(oid).then(|| name.to_string()))
+        .find_map(|(oid, name)| id.matches(oid).then_some(*name))
+}
+
+pub(crate) fn signature_name(id: &ObjectIdentifier) -> String {
+    known_signature_name(id)
+        .map(str::to_owned)
         .unwrap_or_else(|| id.to_dotted_string())
 }
 
@@ -667,6 +680,16 @@ mod tests {
 
         let huge = vec![0x7f; 4096];
         assert_eq!(serial_text(&huge, false), serial_text(&huge, true));
+
+        // Maximum 64-byte unsigned magnitude (2^512 - 1, 155 decimal digits).
+        let mut max_decimal = vec![0x00];
+        max_decimal.resize(MAX_DECIMAL_BYTES + 1, 0xff);
+        assert_eq!(
+            serial_text(&max_decimal, false),
+            "13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095"
+        );
+        assert_eq!(serial_text(&[], true), "0x");
+        assert_eq!(serial_text(&[], false), "0");
     }
 
     #[test]

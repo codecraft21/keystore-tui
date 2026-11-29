@@ -146,16 +146,32 @@ pub(super) fn fields(encoding: &[u8]) -> CryptoResult<(ObjectIdentifier, bool, &
     Ok((oid, critical, value))
 }
 
+pub(crate) const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Append colon-separated uppercase hex to `out`, or `"(empty)"` when empty.
+pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
+    if bytes.is_empty() {
+        out.push_str("(empty)");
+        return;
+    }
+    out.reserve(bytes.len().saturating_mul(3).saturating_sub(1));
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            out.push(':');
+        }
+        out.push(HEX_UPPER[(byte >> 4) as usize] as char);
+        out.push(HEX_UPPER[(byte & 0x0f) as usize] as char);
+    }
+}
+
 /// Colon-separated uppercase hex, as used for fingerprints.
 pub fn hex(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return "(empty)".into();
     }
-    bytes
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect::<Vec<_>>()
-        .join(":")
+    let mut out = String::with_capacity(bytes.len().saturating_mul(3).saturating_sub(1));
+    push_hex(&mut out, bytes);
+    out
 }
 
 fn single_sequence(value: &[u8]) -> CryptoResult<Reader<'_>> {
@@ -169,17 +185,31 @@ fn invalid() -> CryptoError {
     CryptoError::StrError("invalid extension value")
 }
 
+/// Append `text` with control characters Unicode-escaped so certificate strings
+/// cannot move the cursor or restyle the terminal.
+pub(crate) fn push_printable(out: &mut String, text: &str) {
+    if !text.chars().any(char::is_control) {
+        out.push_str(text);
+        return;
+    }
+    out.reserve(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_unicode());
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
 /// Certificate strings could otherwise move the cursor or restyle the terminal.
 pub(crate) fn printable(text: &str) -> String {
-    text.chars()
-        .map(|ch| {
-            if ch.is_control() {
-                ch.escape_unicode().to_string()
-            } else {
-                ch.to_string()
-            }
-        })
-        .collect()
+    if !text.chars().any(char::is_control) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    push_printable(&mut out, text);
+    out
 }
 
 fn ia5(content: &[u8]) -> CryptoResult<String> {
@@ -801,5 +831,23 @@ mod tests {
             ]
         );
         assert_truncations_fail(certificate_policies, &value);
+    }
+
+    #[test]
+    fn hex_and_printable_format_edge_cases() {
+        assert_eq!(hex(&[]), "(empty)");
+        assert_eq!(hex(&[0x00]), "00");
+        assert_eq!(hex(&[0x09, 0x0a, 0x9f, 0xff]), "09:0A:9F:FF");
+        let mut buf = String::from("val=");
+        push_hex(&mut buf, &[]);
+        assert_eq!(buf, "val=(empty)");
+
+        assert_eq!(printable(""), "");
+        assert_eq!(printable("example.test"), "example.test");
+        assert_eq!(printable("Über Café 日本語"), "Über Café 日本語");
+        assert_eq!(
+            printable("a\0b\nc\x1b[31md\u{0085}e"),
+            "a\\u{0}b\\u{a}c\\u{1b}[31md\\u{85}e"
+        );
     }
 }
