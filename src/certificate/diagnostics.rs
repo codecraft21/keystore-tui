@@ -79,36 +79,39 @@ fn signing_usage(value: &[u8]) -> Result<bool, ()> {
     Ok(bit_count > 5 && bits[0] & 4 != 0)
 }
 
-fn key_id(value: &[u8], authority: bool) -> Result<Option<Vec<u8>>, ()> {
+fn key_id(value: &[u8], authority: bool) -> Result<Option<&[u8]>, ()> {
     if !authority {
         let mut reader = Reader::new(value);
         let id = reader.read_octet_string().map_err(|_| ())?;
         reader.expect_end().map_err(|_| ())?;
-        return if id.is_empty() {
-            Err(())
-        } else {
-            Ok(Some(id.to_vec()))
-        };
+        return if id.is_empty() { Err(()) } else { Ok(Some(id)) };
     }
     let mut reader = sequence(value)?;
     let mut id = None;
-    let mut seen = Vec::new();
+    let mut seen: u8 = 0;
     while !reader.is_empty() {
         let (tag, value) = reader.read_tlv().map_err(|_| ())?;
-        if seen.contains(&tag) || value.is_empty() {
+        let bit = if tag == der::Tag::context(0) {
+            1
+        } else if tag == der::Tag::context_constructed(1) {
+            2
+        } else if tag == der::Tag::context(2) {
+            4
+        } else {
+            return Err(());
+        };
+        if seen & bit != 0 || value.is_empty() {
             return Err(());
         }
-        seen.push(tag);
-        if tag == der::Tag::context(0) {
-            id = Some(value.to_vec());
-        } else if tag != der::Tag::context_constructed(1) && tag != der::Tag::context(2) {
-            return Err(());
+        seen |= bit;
+        if bit == 1 {
+            id = Some(value);
         }
     }
     Ok(id)
 }
 
-fn identifier(info: &Details, authority: bool) -> Result<Option<Vec<u8>>, ()> {
+fn identifier(info: &Details, authority: bool) -> Result<Option<&[u8]>, ()> {
     extension(
         info,
         if authority {
@@ -545,5 +548,29 @@ mod tests {
         assert_eq!(signing_usage(&der::bit_string(7, &[0x84])), Ok(false));
         assert_eq!(signing_usage(&der::bit_string(7, &[0x04, 0x00])), Ok(true));
         assert!(key_id(&[der::octet_string(&[1]), vec![0]].concat(), false).is_err());
+        assert_eq!(
+            key_id(&der::octet_string(&[1, 2]), false),
+            Ok(Some(&[1, 2][..]))
+        );
+        assert!(key_id(&der::octet_string(&[]), false).is_err());
+        let full_aki = der::sequence(
+            &[
+                der::implicit(0, false, &[1, 2]),
+                der::implicit(1, true, &[3]),
+                der::implicit(2, false, &[4]),
+            ]
+            .concat(),
+        );
+        assert_eq!(key_id(&full_aki, true), Ok(Some(&[1, 2][..])));
+        let no_key_id =
+            der::sequence(&[der::implicit(1, true, &[3]), der::implicit(2, false, &[4])].concat());
+        assert_eq!(key_id(&no_key_id, true), Ok(None));
+        for bad in [
+            der::sequence(&[der::implicit(0, false, &[1]), der::implicit(0, false, &[2])].concat()),
+            der::sequence(&der::implicit(0, false, &[])),
+            der::sequence(&der::implicit(3, false, &[1])),
+        ] {
+            assert!(key_id(&bad, true).is_err());
+        }
     }
 }

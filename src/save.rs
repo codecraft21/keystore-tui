@@ -797,18 +797,22 @@ impl Document {
         rng.check()?;
         // Open the result as a file would be opened, and recover its keys.
         let mut read = Self::open(&data, password).and_then(|(read, document)| {
-            read.iter()
+            read.into_iter()
                 .enumerate()
                 .map(|(index, entry)| {
-                    let is_key = entry.kind() == Kind::PrivateKey.label();
-                    let is_secret = entry.kind() == Kind::SecretKey.label();
-                    let certificates = if !is_key && !is_secret {
-                        entry.certificates().first().cloned().into_iter().collect()
-                    } else {
-                        entry.certificates().to_vec()
+                    let (is_key, is_secret, mut certificates) = match entry.content {
+                        Content::Certificates { kind, certificates } => (
+                            kind == Kind::PrivateKey,
+                            kind == Kind::SecretKey,
+                            certificates,
+                        ),
+                        Content::Request(_) | Content::Crl(_) => (false, false, Vec::new()),
                     };
+                    if !is_key && !is_secret {
+                        certificates.truncate(1);
+                    }
                     Some(Converted {
-                        alias: entry.alias.clone(),
+                        alias: entry.alias,
                         key: match is_key {
                             true => Some(document.private_key(index).ok()?),
                             false => None,
