@@ -89,10 +89,7 @@ fn enter_handles_empty_lists_and_entries_without_certificates() {
 fn certificate_entry(alias: &str, not_after: Asn1Time) -> KeystoreEntry {
     KeystoreEntry {
         alias: alias.into(),
-        certificate: Some(Summary {
-            not_after: Some(not_after),
-            ..fixture_summary()
-        }),
+        certificate: Some(fixture_summary_with_expiry(not_after)),
         content: Content::Certificates {
             kind: Kind::TrustedCertificate,
             certificates: vec![test_support::fixture_certificate_der().to_vec()],
@@ -356,11 +353,8 @@ fn expiring_soon_dates_use_a_readable_warning_color() {
         .unwrap()
         .as_secs() as i64;
     let soon = Asn1Time::from_unix(now + 10 * 24 * 60 * 60, false);
-    let soon_text = Summary {
-        not_after: Some(soon),
-        ..fixture_summary()
-    }
-    .expiry_text();
+    let soon_summary = fixture_summary_with_expiry(soon);
+    let soon_text = soon_summary.expiry_text();
     let mut app = App::default();
     app.show_entries(
         PathBuf::from("/keystore.jks"),

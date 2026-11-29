@@ -165,16 +165,11 @@ pub(crate) fn summarize_with_alias(encoding: &[u8]) -> Option<(Summary, Option<S
     let parsed_subject = Name::parse(&mut Reader::new(subject)).ok();
     let alias = parsed_subject.as_ref().and_then(name_alias);
     let subject = parsed_subject.as_ref().map(name_text).unwrap_or_default();
+    let weaknesses = security::key_weakness(&algorithm, key_size)
+        .into_iter()
+        .collect();
     Some((
-        Summary {
-            subject,
-            weaknesses: security::key_weakness(&algorithm, key_size)
-                .into_iter()
-                .collect(),
-            algorithm,
-            key_size,
-            not_after: None,
-        },
+        Summary::new(subject, algorithm, key_size, None, weaknesses),
         alias,
     ))
 }
@@ -245,7 +240,7 @@ mod tests {
         assert_eq!(verify_request(&der), Signature::Verified);
         let summary = summarize(&der).unwrap();
         assert_eq!(
-            (summary.algorithm.as_str(), summary.key_size),
+            (summary.algorithm.as_str(), summary.key_size()),
             ("EC", Some(256))
         );
         assert_eq!(summary.expiry_text(), "-");
@@ -262,7 +257,7 @@ mod tests {
         assert_eq!(verify_request(OPENSSL_REQUEST_DER), Signature::Verified);
         let summary = summarize(OPENSSL_REQUEST_DER).unwrap();
         assert_eq!(
-            (summary.algorithm.as_str(), summary.key_size),
+            (summary.algorithm.as_str(), summary.key_size()),
             ("RSA", Some(2048))
         );
     }

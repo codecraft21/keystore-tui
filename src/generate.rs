@@ -694,7 +694,10 @@ mod tests {
             (key, crate::certificate::summarize(&der).unwrap())
         };
         let (first, rsa) = summary(Algorithm::Rsa(1024), 1);
-        assert_eq!((rsa.algorithm.as_str(), rsa.key_size), ("RSA", Some(1024)));
+        assert_eq!(
+            (rsa.algorithm.as_str(), rsa.key_size()),
+            ("RSA", Some(1024))
+        );
         assert_ne!(first, summary(Algorithm::Rsa(1024), 2).0);
         for (curve, bits) in [
             (CurveId::P256, 256),
@@ -702,7 +705,7 @@ mod tests {
             (CurveId::P521, 521),
         ] {
             let (_, ec) = summary(Algorithm::Ec(curve), 1);
-            assert_eq!((ec.algorithm.as_str(), ec.key_size), ("EC", Some(bits)));
+            assert_eq!((ec.algorithm.as_str(), ec.key_size()), ("EC", Some(bits)));
         }
         assert_ne!(
             key_pair(Algorithm::Ed25519, &mut TestRng(1)),
@@ -853,7 +856,7 @@ mod tests {
             );
             let summary = crate::certificate::summarize(&der).unwrap();
             assert_eq!(
-                (summary.algorithm.as_str(), summary.key_size),
+                (summary.algorithm.as_str(), summary.key_size()),
                 ("RSA", Some(bits as u32)),
                 "{}",
                 algorithm.label()
