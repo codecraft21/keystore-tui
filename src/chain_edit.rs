@@ -7,7 +7,7 @@ use crown::x509::cert::Certificate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::{
-    App, MAX_KEYSTORE_SIZE,
+    App, MAX_KEYSTORE_SIZE, Modal, PickerPurpose,
     certificate::signature::{self, Signature},
     certificate_file, editing,
     keystore::Kind,
@@ -50,7 +50,7 @@ impl App {
             return;
         };
         if self.entries[index].kind() == Kind::PrivateKey.label() {
-            self.chain_menu = Some(index);
+            self.set_modal(Modal::ChainMenu(index));
         } else {
             self.message = Some((
                 "Only a private key has a certificate chain to edit.".into(),
@@ -62,18 +62,17 @@ impl App {
     /// `a` chooses a certificate to append, `x` removes the last one, and
     /// `Esc` leaves the chain as it is.
     pub(crate) fn handle_chain(&mut self, key: KeyEvent) {
-        let Some(index) = self.chain_menu else {
+        let Some(&Modal::ChainMenu(index)) = self.modal.as_deref() else {
             return;
         };
         match key.code {
-            KeyCode::Esc => self.chain_menu = None,
+            KeyCode::Esc => self.modal = None,
             KeyCode::Char('a') if crate::is_text_input(key.modifiers) => {
-                self.chain_menu = None;
-                self.open_picker();
-                self.appending = self.file_picker.is_some().then_some(index);
+                self.modal = None;
+                self.open_picker_for(PickerPurpose::AppendChain(index));
             }
             KeyCode::Char('x') if crate::is_text_input(key.modifiers) => {
-                self.chain_menu = None;
+                self.modal = None;
                 let chain = self.entries[index].certificates();
                 let result = match chain.split_last() {
                     Some((last, rest)) if !rest.is_empty() => {

@@ -47,7 +47,7 @@ fn secret_keys_are_generated_and_imported_from_files() {
     press(&mut app, KeyCode::Right);
     assert!(screen(&mut app, 120, 24).contains("< HmacSHA1 (160 bits) >"));
     press(&mut app, KeyCode::Esc);
-    assert!(app.secret_choice.is_none() && !app.modified);
+    assert!(app.secret_choice().is_none() && !app.modified);
 
     // The alias is asked next, suggesting the algorithm.
     press(&mut app, KeyCode::Char('G'));
@@ -77,7 +77,7 @@ fn secret_keys_are_generated_and_imported_from_files() {
     press(&mut app, KeyCode::Char('i'));
     assert!(screen(&mut app, 120, 24).contains(" Secret key file, as bytes or hex digits "));
     press(&mut app, KeyCode::Esc);
-    assert!(app.file_picker.is_none() && !app.importing_secret);
+    assert!(app.file_picker().is_none());
     import_secret(&mut app, "empty");
     assert!(
         red_text(&mut app).contains("'empty.bin' holds no secret key: a key is 1 to 1024 bytes")
@@ -92,7 +92,7 @@ fn secret_keys_are_generated_and_imported_from_files() {
     assert!(rendered.contains("Left/Right Change | Enter Next | Esc Cancel"));
     assert!(!rendered.contains("i Import from file"));
     press(&mut app, KeyCode::Char('i'));
-    assert!(app.secret_choice.is_some() && app.file_picker.is_none());
+    assert!(app.secret_choice().is_some() && app.file_picker().is_none());
     press(&mut app, KeyCode::Left);
     assert!(screen(&mut app, 120, 24).contains("< HmacSHA512 (128 bits) >"));
     press(&mut app, KeyCode::Right);
@@ -157,7 +157,7 @@ fn secret_keys_are_generated_and_imported_from_files() {
     let (mut jks, _) = editing(&directory);
     press(&mut jks, KeyCode::Char('G'));
     assert!(red_text(&mut jks).contains("A JKS keystore cannot hold secret keys"));
-    assert!(jks.secret_choice.is_none());
+    assert!(jks.secret_choice().is_none());
     let document = jks.document.as_mut().unwrap();
     assert!(
         document
@@ -192,7 +192,7 @@ fn a_secret_key_is_exported_unencrypted_after_a_confirmation() {
     );
     assert!(!press(&mut app, KeyCode::Char('q')));
     press(&mut app, KeyCode::Esc);
-    assert!(app.secret_export.is_none());
+    assert!(app.secret_export().is_none());
 
     // Any key but y cancels the question, and nothing is written.
     press(&mut app, KeyCode::Char('e'));
@@ -237,7 +237,7 @@ fn a_secret_key_is_exported_unencrypted_after_a_confirmation() {
     press(&mut app, KeyCode::Char('e'));
     type_alias(&mut app, "token.bin");
     assert!(red_text(&mut app).contains("already exists; choose another name."));
-    assert!(app.secret_export.is_some() && app.confirm.is_none());
+    assert!(app.secret_export().is_some() && app.confirm.is_none());
     press(&mut app, KeyCode::Esc);
     // The keystore is not written by an export.
     assert_eq!(fs::read(&path).unwrap(), stored);
@@ -246,7 +246,7 @@ fn a_secret_key_is_exported_unencrypted_after_a_confirmation() {
     let document = app.document.take();
     app.export_secret(&file("late.bin"), 0);
     app.ask_secret_export(0);
-    assert!(app.secret_export.is_none() && !file("late.bin").exists());
+    assert!(app.secret_export().is_none() && !file("late.bin").exists());
     app.document = document;
     let (mut other, _) = pkcs12_app(&directory, "other.p12", "changeit");
     other
@@ -353,9 +353,9 @@ fn jceks_secret_keys_are_sealed_converted_and_given_passwords() {
     press(&mut app, KeyCode::Char('W'));
     type_alias(&mut app, "late.p12");
     assert!(screen(&mut app, 120, 24).contains("Password of key 'mac': _"));
-    assert!(app.key_unlock.is_some() && app.save_as.is_some());
+    assert!(app.key_unlock().is_some());
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_unlock.is_none() && app.save_as.is_some());
+    assert!(app.key_unlock().is_none() && app.save_as().is_some());
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('P'));
     assert!(screen(&mut app, 120, 24).contains("Current password of key 'mac': _"));
@@ -500,7 +500,7 @@ fn secret_keys_are_copied_from_another_keystore() {
     import(&mut jks, "source");
     type_password(&mut jks, "sourcepw");
     press(&mut jks, KeyCode::Enter);
-    assert!(jks.alias_prompt.is_none());
+    assert!(jks.alias_prompt().is_none());
     assert!(
         red_text(&mut jks).contains("a JKS keystore cannot hold secret keys"),
         "{:?}",

@@ -1,4 +1,5 @@
 //! Display-only certificate metadata. Public keys and signatures are never verified here.
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -19,7 +20,7 @@ pub struct Details {
     pub serial_decimal: String,
     pub not_before: Asn1Time,
     pub not_after: Asn1Time,
-    pub signature_algorithm: String,
+    pub signature_algorithm: Cow<'static, str>,
     /// In certificate order; empty when the certificate has none.
     pub extensions: Vec<Extension>,
 }
@@ -316,10 +317,10 @@ pub(crate) fn known_signature_name(id: &ObjectIdentifier) -> Option<&'static str
         .find_map(|(oid, name)| id.matches(oid).then_some(*name))
 }
 
-pub(crate) fn signature_name(id: &ObjectIdentifier) -> String {
+pub(crate) fn signature_name(id: &ObjectIdentifier) -> Cow<'static, str> {
     known_signature_name(id)
-        .map(str::to_owned)
-        .unwrap_or_else(|| id.to_dotted_string())
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(id.to_dotted_string()))
 }
 
 /// Build a descriptive, leaf-first chain, never guessing between issuer candidates.
@@ -563,6 +564,11 @@ mod tests {
         );
         let info = Details::parse(&encoding).unwrap();
         assert_eq!(info.signature_algorithm, "1.2.3.4");
+        assert!(matches!(info.signature_algorithm, Cow::Owned(_)));
+        assert!(matches!(
+            signature_name(&ObjectIdentifier::new(&[1, 3, 101, 112]).unwrap()),
+            Cow::Borrowed("Ed25519")
+        ));
         assert_eq!(info.serial_decimal, "-1");
         assert_eq!(
             crate::certificate::summarize(&encoding).unwrap().algorithm,

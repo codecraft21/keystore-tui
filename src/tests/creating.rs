@@ -13,7 +13,7 @@ fn creating_a_keystore_writes_an_empty_file_and_opens_it() {
     )));
     type_alias(&mut app, "store.jks");
     assert!(red_text(&mut app).contains("already exists"));
-    assert!(app.save_as.is_some() && app.new_password.is_none());
+    assert!(app.save_as().is_some() && app.new_password().is_none());
     type_alias(&mut app, "new.JCEKS");
     assert!(screen(&mut app, 120, 24).contains("Password for the new keystore: _"));
     let created = directory.path().join("new.JCEKS");
@@ -59,9 +59,9 @@ fn a_keystore_can_be_created_before_any_file_is_open() {
         screen(&mut app, 120, 24).contains("Press n to create a JKS, JCEKS, or PKCS12 keystore.")
     );
     press(&mut app, KeyCode::Char('n'));
-    assert!(app.save_as.as_ref().is_some_and(|prompt| prompt.creating));
+    assert!(app.save_as().as_ref().is_some_and(|prompt| prompt.creating));
     press(&mut app, KeyCode::Esc);
-    assert!(app.save_as.is_none() && app.keystore_path.is_none());
+    assert!(app.save_as().is_none() && app.keystore_path.is_none());
 
     press(&mut app, KeyCode::Char('n'));
     let path = directory.path().join("first.jks");
@@ -81,7 +81,7 @@ fn a_keystore_can_be_created_before_any_file_is_open() {
     type_alias(&mut app, &missing.to_string_lossy());
     type_new_password(&mut app, "secret", "secret");
     assert!(red_text(&mut app).contains("Cannot create"));
-    assert!(app.new_password.is_none());
+    assert!(app.new_password().is_none());
     assert_eq!(
         app.keystore_path.as_deref().map(fs::read).unwrap().unwrap(),
         data
@@ -99,10 +99,10 @@ fn creating_a_keystore_asks_before_discarding_changes() {
         screen(&mut app, 120, 24).contains("Creating a keystore discards the unsaved changes.")
     );
     press(&mut app, KeyCode::Char('x'));
-    assert!(app.save_as.is_none());
+    assert!(app.save_as().is_none());
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('y'));
-    assert!(app.save_as.is_some());
+    assert!(app.save_as().is_some());
     // The changes are kept until the keystore is created.
     press(&mut app, KeyCode::Esc);
     assert!(app.modified);
@@ -258,7 +258,7 @@ fn centered_forms_do_not_overlap_bottom_help_bar_on_short_terminals() {
 
     // Open the generate key pair form (certificate_form::Form, HEIGHT = 16).
     press(&mut app, KeyCode::Char('g'));
-    assert!(app.generating.is_some());
+    assert!(app.generating().is_some());
     // At height 16 (15 rows above the 1-line help bar), the resize notice is shown.
     let short = screen(&mut app, 80, 16);
     assert!(short.contains("Resize terminal for the key pair form."));
@@ -275,14 +275,14 @@ fn centered_forms_do_not_overlap_bottom_help_bar_on_short_terminals() {
     press(&mut app, KeyCode::Esc);
 
     // Open the signing form (sign_form::SignForm, HEIGHT = 16) via App state.
-    app.signing = Some(crate::sign::Signing::for_test(
+    app.set_modal(Modal::Signing(crate::sign::Signing::for_test(
         crate::sign_form::SignForm::new(
             " Sign request ".into(),
             "CN=leaf".into(),
             "Ed25519".into(),
             &[],
         ),
-    ));
+    )));
     let short = screen(&mut app, 80, 16);
     assert!(short.contains("Resize terminal for the signing form."));
     for height in 17..=20 {

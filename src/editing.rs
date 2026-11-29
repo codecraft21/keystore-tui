@@ -5,7 +5,7 @@ use std::path::Path;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
-    App, certificate_file, generate,
+    App, Modal, PickerPurpose, certificate_file, generate,
     key_import::Key,
     keystore::Content,
     secret_key::{Choice, SecretKey},
@@ -39,18 +39,17 @@ impl App {
         if let Some(index) = self.selected_entry()
             && self.editable()
         {
-            self.alias_prompt = Some(AliasPrompt {
+            self.set_modal(Modal::AliasPrompt(AliasPrompt {
                 action: Action::Rename(index),
                 alias: self.entries[index].alias.clone(),
-            });
+            }));
         }
     }
 
     /// Opens the file browser to choose a certificate or key file to import.
     pub(crate) fn ask_import(&mut self) {
         if self.editable() {
-            self.open_picker();
-            self.importing = self.file_picker.is_some();
+            self.open_picker_for(PickerPurpose::Import);
         }
     }
 
@@ -61,34 +60,36 @@ impl App {
         let alias = certificate_file::subject_name(&certificate)
             .unwrap_or_default()
             .to_lowercase();
-        self.alias_prompt = Some(AliasPrompt {
+        self.set_modal(Modal::AliasPrompt(AliasPrompt {
             action: Action::Import(certificate),
             alias,
-        });
+        }));
         Ok(())
     }
 
     pub(crate) fn handle_alias(&mut self, key: KeyEvent) {
-        let Some(prompt) = &mut self.alias_prompt else {
+        let Some(Modal::AliasPrompt(prompt)) = self.modal.as_deref_mut() else {
             return;
         };
         match key.code {
             KeyCode::Esc => {
                 // A key pair's form is shown again, as it was filled in.
-                if let Some(AliasPrompt {
+                if let Some(Modal::AliasPrompt(AliasPrompt {
                     action: Action::Generate(pending),
                     ..
-                }) = self.alias_prompt.take()
+                })) = self.take_modal()
                 {
-                    self.generating = Some(pending.into_form());
+                    self.set_modal(Modal::Generating(pending.into_form()));
                 }
             }
             KeyCode::Enter => {
-                let prompt = self.alias_prompt.take().unwrap();
+                let Some(Modal::AliasPrompt(prompt)) = self.take_modal() else {
+                    return;
+                };
                 match (self.apply(&prompt), prompt.action) {
                     (Err(error), action) => {
                         self.message = Some((error, true));
-                        self.alias_prompt = Some(AliasPrompt { action, ..prompt });
+                        self.set_modal(Modal::AliasPrompt(AliasPrompt { action, ..prompt }));
                     }
                     // Generated on a worker thread while a modal waits.
                     (Ok(()), Action::Generate(pending)) => {

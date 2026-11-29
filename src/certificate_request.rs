@@ -1,5 +1,7 @@
 //! PKCS#10 certificate requests (CSRs), read for display only. A request has
 //! no issuer or validity, and nothing in it is trusted.
+use std::borrow::Cow;
+
 use crown::{
     asn1::{Reader, der, oid::ObjectIdentifier},
     error::{CryptoError, CryptoResult},
@@ -25,7 +27,7 @@ const OID_UNSTRUCTURED_NAME: &[u64] = &[1, 2, 840, 113549, 1, 9, 2];
 pub struct Request {
     pub version: i64,
     pub subject: Name,
-    pub signature_algorithm: String,
+    pub signature_algorithm: Cow<'static, str>,
     /// The requested extensions, in request order.
     pub extensions: Vec<Extension>,
     /// Every other attribute, as a title and display lines.
@@ -47,7 +49,7 @@ impl Request {
         let mut parsed = Self {
             version,
             subject,
-            signature_algorithm: String::new(),
+            signature_algorithm: Cow::Borrowed(""),
             extensions: Vec::new(),
             attributes: Vec::new(),
         };
@@ -378,7 +380,7 @@ mod tests {
         assert_eq!(
             summarize(&der).unwrap().weaknesses,
             [security::Weakness::ShortKey {
-                algorithm: "RSA".into(),
+                algorithm: "RSA",
                 bits: 1024,
                 minimum: 2048,
             }]

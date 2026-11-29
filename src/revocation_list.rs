@@ -1,5 +1,7 @@
 //! X.509 certificate revocation lists (CRLs), read for display only. Whether
 //! a list is current or trusted is not checked.
+use std::borrow::Cow;
+
 use crown::{
     asn1::{Asn1Time, Reader, der, oid::ObjectIdentifier},
     error::{CryptoError, CryptoResult},
@@ -23,7 +25,7 @@ pub struct List {
     pub issuer: Name,
     pub this_update: Asn1Time,
     pub next_update: Option<Asn1Time>,
-    pub signature_algorithm: String,
+    pub signature_algorithm: Cow<'static, str>,
     /// The list's own extensions, such as its number.
     pub extensions: Vec<Extension>,
     /// The revoked certificates, in list order.

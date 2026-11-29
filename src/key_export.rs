@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
 use crate::{
-    App, Confirm, Password,
+    App, Confirm, Modal, Password,
     export::{ExportPrompt, Outcome, Scope},
     keystore::Kind,
     legacy_pem,
@@ -190,12 +190,12 @@ impl App {
         match readable {
             Ok(legacy_label) => {
                 let directory = path_bar::directory(path);
-                self.key_export = Some(KeyExport {
+                self.set_modal(Modal::KeyExport(KeyExport {
                     index,
                     prompt: ExportPrompt::new(Scope::KeyPair, &directory, &entry.alias),
                     legacy_label,
                     legacy: false,
-                });
+                }));
             }
             Err(error) => self.message = Some((error, true)),
         }
@@ -203,7 +203,7 @@ impl App {
 
     /// Types the export's file name, then asks for the file's password.
     pub(crate) fn handle_key_export(&mut self, key: KeyEvent) {
-        let Some(export) = &mut self.key_export else {
+        let Some(Modal::KeyExport(export)) = self.modal.as_deref_mut() else {
             return;
         };
         if key.code == KeyCode::Tab && export.can_toggle_legacy() {
@@ -214,7 +214,7 @@ impl App {
             // A name that cannot be legacy PEM turns the toggle off, so it
             // never comes back on unseen when the name changes again.
             Outcome::Editing => export.legacy &= export.can_toggle_legacy(),
-            Outcome::Cancelled => self.key_export = None,
+            Outcome::Cancelled => self.modal = None,
             Outcome::Save(path) if save::path_exists(&path) => {
                 self.message = Some((
                     format!("'{}' already exists; choose another name.", path.display()),
@@ -224,9 +224,9 @@ impl App {
             Outcome::Save(path) => {
                 let index = export.index;
                 let legacy = export.use_legacy();
-                self.key_export = None;
-                self.new_password =
-                    Some(NewPasswordPrompt::new(Purpose::Export(path, index, legacy)));
+                self.set_modal(Modal::NewPassword(NewPasswordPrompt::new(Purpose::Export(
+                    path, index, legacy,
+                ))));
             }
         }
     }

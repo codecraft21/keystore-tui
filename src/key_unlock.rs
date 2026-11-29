@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
 use crate::{
-    App, Password, copy_entries, is_text_input,
+    App, Modal, Password, copy_entries, is_text_input,
     keystore::{KeystoreEntry, Kind},
     save::{self, Document, KeyAccessError},
     secret_key,
@@ -15,7 +15,11 @@ use crate::{
 /// Which operation is waiting for separate key passwords.
 enum UnlockPurpose {
     /// Converting the open keystore into a new file of `target` format.
-    Convert { path: PathBuf, target: save::Format },
+    Convert {
+        save_as: save::SaveAsPrompt,
+        path: PathBuf,
+        target: save::Format,
+    },
     /// Copying `picked` entries from another keystore (`selection`).
     Copy {
         selection: Box<copy_entries::Selection>,
@@ -39,9 +43,18 @@ pub(crate) struct KeyUnlock {
 }
 
 impl KeyUnlock {
-    pub(crate) fn for_convert(path: PathBuf, target: save::Format, pending: Vec<usize>) -> Self {
+    pub(crate) fn for_convert(
+        save_as: save::SaveAsPrompt,
+        path: PathBuf,
+        target: save::Format,
+        pending: Vec<usize>,
+    ) -> Self {
         Self {
-            purpose: UnlockPurpose::Convert { path, target },
+            purpose: UnlockPurpose::Convert {
+                save_as,
+                path,
+                target,
+            },
             pending: pending.into(),
             tried: Vec::new(),
             unlocked: Vec::new(),
@@ -134,7 +147,7 @@ fn clone_password(password: &Password) -> Password {
 
 impl App {
     pub(crate) fn handle_key_unlock(&mut self, key: KeyEvent) {
-        let Some(mut unlock) = self.key_unlock.take() else {
+        let Some(Modal::KeyUnlock(mut unlock)) = self.take_modal() else {
             return;
         };
         match key.code {
@@ -143,15 +156,15 @@ impl App {
             KeyCode::Esc => self.abandon_unlock(unlock),
             KeyCode::Backspace => {
                 unlock.current.pop();
-                self.key_unlock = Some(unlock);
+                self.set_modal(Modal::KeyUnlock(unlock));
             }
             KeyCode::Char(character) if is_text_input(key.modifiers) => {
                 unlock.current.push(character);
-                self.key_unlock = Some(unlock);
+                self.set_modal(Modal::KeyUnlock(unlock));
             }
             KeyCode::Enter => self.submit_key_unlock(unlock),
             _ => {
-                self.key_unlock = Some(unlock);
+                self.set_modal(Modal::KeyUnlock(unlock));
             }
         }
     }
@@ -165,7 +178,7 @@ impl App {
         match verified {
             Err(VerifyError::Password) => {
                 self.message = Some(("Incorrect password.".into(), true));
-                self.key_unlock = Some(unlock);
+                self.set_modal(Modal::KeyUnlock(unlock));
                 return;
             }
             Err(VerifyError::Failed(message)) => {
@@ -207,7 +220,7 @@ impl App {
                 unlock.pending.pop_front();
                 unlock.unlocked.push((next_index, password));
             } else {
-                self.key_unlock = Some(unlock);
+                self.set_modal(Modal::KeyUnlock(unlock));
                 return;
             }
         }
@@ -225,8 +238,12 @@ impl App {
             .map(|(index, password)| (*index, password.0.as_str()))
             .collect();
         match purpose {
-            UnlockPurpose::Convert { path, target } => {
-                self.finish_converted(path, target, &passwords);
+            UnlockPurpose::Convert {
+                save_as,
+                path,
+                target,
+            } => {
+                self.finish_converted(Some(save_as), path, target, &passwords);
             }
             UnlockPurpose::Copy { selection, picked } => {
                 self.finish_copy(*selection, picked, &passwords);
@@ -236,12 +253,16 @@ impl App {
 
     /// Cancels the copy or conversion, dropping every password typed. A
     /// copy returns to the entry list, unless the source has a single entry;
-    /// a conversion leaves the "save as" prompt open.
+    /// a conversion returns to the "save as" prompt.
     fn abandon_unlock(&mut self, unlock: KeyUnlock) {
-        if let UnlockPurpose::Copy { selection, .. } = unlock.purpose
-            && selection.entries().len() > 1
-        {
-            self.copying = Some(*selection);
+        match unlock.purpose {
+            UnlockPurpose::Copy { selection, .. } if selection.entries().len() > 1 => {
+                self.set_modal(Modal::Copying(*selection));
+            }
+            UnlockPurpose::Copy { .. } => {}
+            UnlockPurpose::Convert { save_as, .. } => {
+                self.set_modal(Modal::SaveAs(save_as));
+            }
         }
     }
 

@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(
             summary.weaknesses,
             [security::Weakness::ShortKey {
-                algorithm: "RSA".into(),
+                algorithm: "RSA",
                 bits: 1024,
                 minimum: 2048,
             }]
@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(
             summary.weaknesses,
             [security::Weakness::ShortKey {
-                algorithm: "EC".into(),
+                algorithm: "EC",
                 bits: 192,
                 minimum: 256,
             }]

@@ -7,13 +7,13 @@ fn slow_generation(
     alias: &str,
 ) -> std::sync::mpsc::Sender<Result<generate::Generated, String>> {
     let (release, wait) = std::sync::mpsc::channel();
-    app.generation = Some(generate::Job::start(
+    app.set_modal(Modal::Generation(generate::Job::start(
         alias.into(),
         generate::Algorithm::Rsa(4096),
         None,
         // Dropping the sender ends the thread without a result.
         move || wait.recv().unwrap(),
-    ));
+    )));
     release
 }
 
@@ -72,13 +72,13 @@ fn a_modal_waits_for_the_key_pair_and_ignores_other_keys() {
     ] {
         assert!(!press(&mut app, code), "{code:?}");
         assert!(
-            app.generation.is_some()
+            app.generation().is_some()
                 && app.message.is_none()
                 && app.confirm.is_none()
-                && app.entry_details.is_none()
-                && app.file_picker.is_none()
-                && app.generating.is_none()
-                && app.sign_menu.is_none()
+                && app.entry_details().is_none()
+                && app.file_picker().is_none()
+                && app.generating().is_none()
+                && app.sign_menu().is_none()
                 && !app.editing_filter,
             "{code:?}"
         );
@@ -94,7 +94,7 @@ fn a_modal_waits_for_the_key_pair_and_ignores_other_keys() {
         app.message,
         Some(("Generated RSA 4096 key pair 'slow'.".into(), false))
     );
-    assert!(app.generation.is_none() && app.modified);
+    assert!(app.generation().is_none() && app.modified);
     assert_eq!(selected_alias(&app), "slow");
     assert_eq!(fs::read(&path).unwrap(), stored);
     let rendered = screen(&mut app, 120, 30);
@@ -111,7 +111,7 @@ fn a_modal_waits_for_the_key_pair_and_ignores_other_keys() {
     assert_eq!(app.message, Some(("no luck".into(), true)));
     assert!(!app.modified && app.entries.len() == 3);
     press(&mut app, KeyCode::Char('r'));
-    assert!(app.alias_prompt.is_some());
+    assert!(app.alias_prompt().is_some());
     press(&mut app, KeyCode::Esc);
 
     // A thread that ends without a result is reported.
@@ -128,7 +128,7 @@ fn esc_cancels_the_generation_without_adding_an_entry() {
     let release = slow_generation(&mut app, "slow");
 
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.generation.is_none());
+    assert!(app.generation().is_none());
     assert_eq!(
         app.message,
         Some((
@@ -143,7 +143,7 @@ fn esc_cancels_the_generation_without_adding_an_entry() {
     assert!(!app.modified && app.entries.len() == 2);
     // The next key clears the message, and the app is usable again.
     press(&mut app, KeyCode::Char('g'));
-    assert!(app.message.is_none() && app.generating.is_some());
+    assert!(app.message.is_none() && app.generating().is_some());
     // Nothing is left to cancel.
     app.cancel_generation();
     assert!(app.message.is_none());

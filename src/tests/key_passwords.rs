@@ -17,7 +17,7 @@ fn a_key_password_is_changed_after_unlocking_the_key() {
             red_text(&mut app).contains("Only private and secret keys"),
             "{name}"
         );
-        assert!(app.new_password.is_none(), "{name}");
+        assert!(app.new_password().is_none(), "{name}");
 
         // `own` needs its current password first, typed once and masked.
         press(&mut app, KeyCode::Down);
@@ -129,7 +129,7 @@ fn key_passwords_follow_the_rules_of_the_keystore_format() {
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('P'));
     assert!(red_text(&mut app).contains("share the keystore's password"));
-    assert!(app.new_password.is_none());
+    assert!(app.new_password().is_none());
 
     // A certificate file cannot be changed, and no file means no action.
     let path = directory.path().join("bundle.pem");
@@ -140,7 +140,7 @@ fn key_passwords_follow_the_rules_of_the_keystore_format() {
     assert!(red_text(&mut app).contains(NOT_EDITABLE));
     let mut app = App::default();
     press(&mut app, KeyCode::Char('P'));
-    assert!(app.message.is_none() && app.new_password.is_none());
+    assert!(app.message.is_none() && app.new_password().is_none());
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn a_key_with_unsupported_protection_is_reported() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('P'));
     assert!(red_text(&mut app).contains("protection is not supported"));
-    assert!(app.new_password.is_none());
+    assert!(app.new_password().is_none());
 }
 
 #[test]
@@ -170,14 +170,14 @@ fn save_as_with_another_format_name_converts_the_keystore() {
     // prompt open, and Esc returns to the "save as" prompt without writing.
     type_alias(&mut app, "store.p12");
     assert!(screen(&mut app, 200, 24).contains("Password of key 'own': _"));
-    assert!(app.key_unlock.is_some() && app.save_as.is_some());
+    assert!(app.key_unlock().is_some());
     assert!(!directory.path().join("store.p12").exists());
     type_password(&mut app, "wrong");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("Incorrect password."));
-    assert!(app.key_unlock.is_some());
+    assert!(app.key_unlock().is_some());
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_unlock.is_none() && app.save_as.is_some());
+    assert!(app.key_unlock().is_none() && app.save_as().is_some());
     assert!(!directory.path().join("store.p12").exists());
 
     // Pressing Enter again prompts for `own`, and the right password converts.
@@ -248,7 +248,7 @@ fn keystores_that_cannot_be_converted_are_left_alone() {
         fs::write(&path, data).unwrap();
         let mut app = App::default();
         app.open_file(path.clone());
-        if app.password_prompt.is_some() {
+        if app.password_prompt().is_some() {
             type_password(&mut app, password);
             press(&mut app, KeyCode::Enter);
         }
@@ -396,14 +396,14 @@ fn separate_key_passwords_are_reused_when_converting_and_copying() {
     press(&mut app, KeyCode::Char('W'));
     type_alias(&mut app, "fail.jks");
     assert!(red_text(&mut app).contains("cannot hold secret keys"));
-    assert!(app.key_unlock.is_none() && app.save_as.is_some());
+    assert!(app.key_unlock().is_none() && app.save_as().is_some());
 
     // Converting to an existing file is refused up front without prompting.
     let existing = directory.path().join("existing.p12");
     fs::write(&existing, b"placeholder").unwrap();
     type_alias(&mut app, "existing.p12");
     assert!(red_text(&mut app).contains("already exists"));
-    assert!(app.key_unlock.is_none() && app.save_as.is_some());
+    assert!(app.key_unlock().is_none() && app.save_as().is_some());
 
     // Converting to PKCS12 prompts for k1; typing keypass1 unlocks k1, k2, and
     // skips to k3 (then sec is unlocked automatically by keypass1 too).
@@ -419,7 +419,7 @@ fn separate_key_passwords_are_reused_when_converting_and_copying() {
         "{:?}",
         app.message
     );
-    assert!(app.key_unlock.is_none() && app.save_as.is_none());
+    assert!(app.key_unlock().is_none() && app.save_as().is_none());
     let doc = app.document.as_ref().unwrap();
     for index in 0..3 {
         assert_eq!(doc.private_key(index).unwrap().as_slice(), key.as_slice());
@@ -448,7 +448,7 @@ fn separate_key_passwords_are_reused_when_converting_and_copying() {
     assert!(screen(&mut app, 200, 24).contains("Password of key 'k3': _"));
     // Esc cancels atomically and returns to the selection list.
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_unlock.is_none() && app.copying.is_some());
+    assert!(app.key_unlock().is_none() && app.copying().is_some());
     assert!(app.entries.is_empty() && !app.modified);
 
     // Confirming again and supplying both passwords imports all 4 entries.
@@ -489,9 +489,9 @@ fn separate_key_passwords_are_reused_when_converting_and_copying() {
     type_password(&mut app, "changeit");
     press(&mut app, KeyCode::Enter);
     assert!(screen(&mut app, 200, 24).contains("Password of key 'solo': _"));
-    assert!(app.key_unlock.is_some() && app.copying.is_none());
+    assert!(app.key_unlock().is_some() && app.copying().is_none());
     press(&mut app, KeyCode::Esc);
-    assert!(app.key_unlock.is_none() && app.copying.is_none());
+    assert!(app.key_unlock().is_none() && app.copying().is_none());
 
     import(&mut app, "solo");
     type_password(&mut app, "changeit");
@@ -551,7 +551,7 @@ fn a_key_skipped_for_an_alias_earlier_in_the_copy_is_not_asked_for() {
     press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Enter);
     // `a` would be skipped after `A` is imported, so no password is asked.
-    assert!(app.key_unlock.is_none());
+    assert!(app.key_unlock().is_none());
     assert_eq!(
         app.message,
         Some((
@@ -595,7 +595,7 @@ fn a_key_unlocked_but_not_copyable_stops_the_copy_there() {
     type_password(&mut app, "keypass");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("'bad' is not copied: is not a PKCS #8 key."));
-    assert!(app.key_unlock.is_none() && app.copying.is_some());
+    assert!(app.key_unlock().is_none() && app.copying().is_some());
     assert!(app.entries.is_empty());
 
     // With several entries, those before it are imported and it is named.
@@ -604,7 +604,7 @@ fn a_key_unlocked_but_not_copyable_stops_the_copy_there() {
     assert!(screen(&mut app, 200, 24).contains("Password of key 'bad': _"));
     type_password(&mut app, "keypass");
     press(&mut app, KeyCode::Enter);
-    assert!(app.key_unlock.is_none() && app.copying.is_none());
+    assert!(app.key_unlock().is_none() && app.copying().is_none());
     assert_eq!(
         app.message,
         Some((

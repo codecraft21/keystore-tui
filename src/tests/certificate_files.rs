@@ -20,7 +20,7 @@ fn certificate_files_open_without_a_prompt_in_file_order() {
 
     let mut app = App::default();
     app.open_file(pem_path);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert_eq!(shown_aliases(&app), ["zz-leaf", "JKS TUI test fixture"]);
     let rendered = screen(&mut app, 120, 24);
     assert!(rendered.contains("Certificate"));
@@ -34,7 +34,7 @@ fn certificate_files_open_without_a_prompt_in_file_order() {
     assert!(app.warning.is_none());
     assert_eq!(shown_aliases(&app), ["JKS TUI test fixture"]);
     // A single certificate opens straight into its details.
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     press(&mut app, KeyCode::Esc);
 
     let bad = directory.path().join("bad.pem");
@@ -59,11 +59,11 @@ fn certificate_requests_open_without_a_prompt_or_expiry() {
 
     let mut app = App::default();
     app.open_file(path);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
     assert_eq!(shown_aliases(&app), ["CSR TUI test fixture"]);
     // A single request opens straight into its details.
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     press(&mut app, KeyCode::Esc);
     let rendered = screen(&mut app, 120, 24);
     let row = rendered
@@ -125,10 +125,10 @@ fn details_export_certificates_next_to_the_opened_file() {
     press(&mut app, KeyCode::Char('x'));
     assert!(screen(&mut app, 120, 40).contains("Save certificate to: "));
     assert!(!press(&mut app, KeyCode::Char('q')));
-    assert!(app.entry_details.as_ref().unwrap().exporting());
+    assert!(app.entry_details().as_ref().unwrap().exporting());
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.entry_details.is_some());
-    assert!(!app.entry_details.as_ref().unwrap().exporting());
+    assert!(app.entry_details().is_some());
+    assert!(!app.entry_details().as_ref().unwrap().exporting());
 
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
@@ -158,12 +158,12 @@ fn details_export_certificates_next_to_the_opened_file() {
     type_password(&mut app, "chain.der");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("use a .pem or .p7b name"));
-    assert!(app.entry_details.as_ref().unwrap().exporting());
+    assert!(app.entry_details().as_ref().unwrap().exporting());
     // A .p7b name writes the chain as DER PKCS#7 SignedData.
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
     type_password(&mut app, "chain.p7b");
     press(&mut app, KeyCode::Enter);
-    assert!(!app.entry_details.as_ref().unwrap().exporting());
+    assert!(!app.entry_details().as_ref().unwrap().exporting());
     let p7b = fs::read(directory.path().join("chain.p7b")).unwrap();
     assert!(!certificate_file::is_pem(&p7b));
     let parsed = certificate_file::parse(&p7b).unwrap();
@@ -225,7 +225,7 @@ fn details_opened_through_a_relative_path_export_to_the_suggested_folder() {
     let mut app = App::default();
     app.open_file(path);
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
 
     press(&mut app, KeyCode::Char('x'));
     let suggested = directory.path().join("JKS_TUI_test_fixture.pem");
@@ -251,7 +251,7 @@ fn the_file_browser_opens_in_the_directory_of_a_bare_or_relative_name() {
         };
         press(&mut app, KeyCode::Char('o'));
         assert!(app.error.is_none(), "{:?}", app.error);
-        assert!(app.file_picker.is_some());
+        assert!(app.file_picker().is_some());
     }
 }
 

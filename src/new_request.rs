@@ -6,7 +6,7 @@ use crown::x509::cert::Certificate;
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::{
-    App,
+    App, Modal,
     certificate_form::{self, Form},
     export::{self, ExportPrompt, Scope},
     keystore::Kind,
@@ -55,11 +55,11 @@ impl App {
         };
         match form {
             Ok(form) => {
-                self.requesting = Some(NewRequest {
+                self.set_modal(Modal::Requesting(NewRequest {
                     index,
                     form,
                     naming: None,
-                });
+                }));
             }
             Err(error) => self.message = Some((error, true)),
         }
@@ -67,13 +67,13 @@ impl App {
 
     /// Fills in the form, then types the request's file name and writes it.
     pub(crate) fn handle_request(&mut self, key: KeyEvent) {
-        let Some(request) = &mut self.requesting else {
+        let Some(Modal::Requesting(request)) = self.modal.as_deref_mut() else {
             return;
         };
         let Some((_, prompt)) = &mut request.naming else {
             match request.form.handle_key(key) {
                 certificate_form::Outcome::Editing => {}
-                certificate_form::Outcome::Cancelled => self.requesting = None,
+                certificate_form::Outcome::Cancelled => self.modal = None,
                 certificate_form::Outcome::Submitted(_, asked) => {
                     let directory = self
                         .keystore_path
@@ -92,13 +92,21 @@ impl App {
             // Back to the form, as it was filled in.
             export::Outcome::Cancelled => request.naming = None,
             export::Outcome::Save(path) => {
-                let index = request.index;
-                match self.write_request(index, asked_request(&self.requesting), &path) {
+                let Some(Modal::Requesting(request)) = self.take_modal() else {
+                    return;
+                };
+                match self.write_request(
+                    request.index,
+                    request.naming.as_ref().map(|(r, _)| r),
+                    &path,
+                ) {
                     Ok(message) => {
-                        self.requesting = None;
                         self.message = Some((message, false));
                     }
-                    Err(error) => self.message = Some((error, true)),
+                    Err(error) => {
+                        self.message = Some((error, true));
+                        self.set_modal(Modal::Requesting(request));
+                    }
                 }
             }
         }
@@ -129,10 +137,4 @@ impl App {
             path.display()
         ))
     }
-}
-
-/// What the filled-in form of the request being made asked for.
-fn asked_request(requesting: &Option<NewRequest>) -> Option<&signing::Request> {
-    let (asked, _) = requesting.as_ref()?.naming.as_ref()?;
-    Some(asked)
 }

@@ -44,7 +44,7 @@ fn enter_opens_full_screen_details_and_escape_preserves_list_state() {
     }
     assert!(details.contains("Path: '/keystore.jks'"));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.entry_details.is_none());
+    assert!(app.entry_details().is_none());
     assert_eq!(app.entries_state, previous);
     assert_eq!(screen(&mut app, 100, 20), previous_screen);
     press(&mut app, KeyCode::Enter);
@@ -55,17 +55,17 @@ fn enter_opens_full_screen_details_and_escape_preserves_list_state() {
         KeyModifiers::NONE,
         KeyEventKind::Release
     )));
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
 }
 
 #[test]
 fn enter_handles_empty_lists_and_entries_without_certificates() {
     let mut app = App::default();
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_none());
+    assert!(app.entry_details().is_none());
     app.show_entries(PathBuf::from("/empty.jks"), vec![]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_none());
+    assert!(app.entry_details().is_none());
     app.show_entries(
         PathBuf::from("/secret.p12"),
         vec![KeystoreEntry {
@@ -228,12 +228,12 @@ fn filter_updates_live_and_types_shortcut_letters() {
     }
     assert_eq!(app.filter, "Quitsoj");
     assert_eq!(app.sort, SortOrder::Alias);
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
     let rendered = screen(&mut app, 100, 20);
     assert!(rendered.contains("No matching entries."), "{rendered}");
     assert!(rendered.contains("Filter: Quitsoj_ | 0 of 4 entries"));
     assert!(!press(&mut app, KeyCode::Enter));
-    assert!(app.entry_details.is_none());
+    assert!(app.entry_details().is_none());
     assert!(!app.editing_filter);
     press(&mut app, KeyCode::Char('/'));
     for _ in 0..3 {
@@ -292,7 +292,7 @@ fn enter_opens_the_selected_filtered_entry() {
     press(&mut app, KeyCode::Up);
     assert_eq!(selected_alias(&app), "zeta");
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     assert!(screen(&mut app, 120, 40).starts_with("zeta — "));
     press(&mut app, KeyCode::Esc);
     assert_eq!(selected_alias(&app), "zeta");
@@ -303,7 +303,7 @@ fn enter_opens_the_selected_filtered_entry() {
     type_password(&mut app, "nothing");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_none());
+    assert!(app.entry_details().is_none());
     assert!(screen(&mut app, 100, 20).contains("No matching entries."));
 }
 

@@ -19,7 +19,7 @@ fn generating_a_key_pair_adds_a_private_key_entry() {
     assert!(rendered.contains("Up/Down Tab Field | Left/Right Change | Enter Next"));
     // Esc closes the form, and letters are typed into it.
     press(&mut app, KeyCode::Esc);
-    assert!(app.generating.is_none() && !app.modified);
+    assert!(app.generating().is_none() && !app.modified);
     press(&mut app, KeyCode::Char('g'));
     press(&mut app, KeyCode::Down);
     for ch in "Q.test".chars() {
@@ -30,18 +30,18 @@ fn generating_a_key_pair_adds_a_private_key_entry() {
     // The alias is asked before the key is generated; Esc goes back to the
     // form as it was filled in.
     press(&mut app, KeyCode::Enter);
-    assert!(app.generating.is_none());
+    assert!(app.generating().is_none());
     assert!(screen(&mut app, 120, 30).contains("Alias for the generated key pair: q.test_"));
     press(&mut app, KeyCode::Esc);
-    assert!(app.alias_prompt.is_none());
+    assert!(app.alias_prompt().is_none());
     assert!(screen(&mut app, 120, 30).contains("Common name (CN)     Q.test_"));
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "ROOT-cert");
     assert!(red_text(&mut app).contains("An entry named 'root-cert' already exists."));
-    assert!(app.generation.is_none() && !app.finish_generation());
+    assert!(app.generation().is_none() && !app.finish_generation());
 
     type_alias(&mut app, "New");
-    assert!(app.alias_prompt.is_none() && !app.modified);
+    assert!(app.alias_prompt().is_none() && !app.modified);
     let waiting = buffer(&mut app, 120, 30);
     let cyan: String = waiting
         .content
@@ -145,7 +145,7 @@ fn a_certificate_request_is_made_for_a_private_key() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('c'));
     assert!(red_text(&mut app).contains("No request made: the key 'server-key'"));
-    assert!(app.requesting.is_none());
+    assert!(app.requesting().is_none());
 
     fill_key_pair_form(&mut app, "Host.test");
     press(&mut app, KeyCode::Enter);
@@ -158,7 +158,7 @@ fn a_certificate_request_is_made_for_a_private_key() {
     // Letters are typed into the form, and Esc closes it.
     assert!(!press(&mut app, KeyCode::Char('q')));
     press(&mut app, KeyCode::Esc);
-    assert!(app.requesting.is_none());
+    assert!(app.requesting().is_none());
 
     // The file name is asked next; Esc goes back to the form.
     press(&mut app, KeyCode::Char('c'));
@@ -185,7 +185,7 @@ fn a_certificate_request_is_made_for_a_private_key() {
             false
         ))
     );
-    assert!(app.requesting.is_none());
+    assert!(app.requesting().is_none());
     let text = fs::read_to_string(&expected).unwrap();
     assert!(text.starts_with("-----BEGIN CERTIFICATE REQUEST-----"));
     let request = CertificationRequest::from_pem(&text).unwrap();
@@ -218,7 +218,7 @@ fn a_certificate_request_is_made_for_a_private_key() {
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "request.der");
     assert!(red_text(&mut app).contains("already exists; choose another name."));
-    assert!(app.requesting.is_some());
+    assert!(app.requesting().is_some());
     // A keystore closed in between has no key to sign with.
     app.document = None;
     type_alias(&mut app, "late.csr");
@@ -258,7 +258,7 @@ fn a_request_needs_a_readable_key_and_certificate() {
     let row = app.visible.iter().position(|&index| index == to).unwrap();
     app.entries_state.select(Some(row));
     press(&mut app, KeyCode::Char('c'));
-    assert!(app.requesting.is_some(), "{:?}", app.message);
+    assert!(app.requesting().is_some(), "{:?}", app.message);
     press(&mut app, KeyCode::Enter);
     // Deleting the two entries before it puts a key that does not open,
     // 'server-key', at the place the request was started for.

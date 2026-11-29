@@ -50,11 +50,11 @@ fn browser_opens_cacerts_and_prompts_for_its_encrypted_contents() {
     assert!(screen(&mut app, 100, 24).contains("cacerts"));
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
-    assert!(app.file_picker.is_none());
-    assert!(app.password_prompt.is_some());
+    assert!(app.file_picker().is_none());
+    assert!(app.password_prompt().is_some());
     type_password(&mut app, "changeit");
     press(&mut app, KeyCode::Enter);
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert!(app.error.is_none());
     assert_eq!(app.keystore_path, Some(path));
     assert_eq!(app.entries.len(), 1);
@@ -78,7 +78,7 @@ fn browser_cycles_through_parent_directories_and_files_in_both_directions() {
         assert!(screen(&mut app, 100, 24).contains(&format!("> {expected}")));
     }
     assert!(app.keystore_path.is_none());
-    assert!(app.file_picker.is_some());
+    assert!(app.file_picker().is_some());
 }
 
 #[test]
@@ -115,10 +115,10 @@ fn browser_filters_by_typed_prefix() {
     press(&mut app, KeyCode::Char('A'));
     assert!(screen(&mut app, 100, 24).contains("> alpha.jks"));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.file_picker.is_some());
+    assert!(app.file_picker().is_some());
     assert!(screen(&mut app, 100, 24).contains("../"));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
 }
 
 #[test]
@@ -159,10 +159,10 @@ fn single_certificate_files_from_the_browser_open_in_details() {
         app.open_file(fixtures.join(name));
         assert!(app.error.is_none(), "{name}");
         assert_eq!(app.entries.len(), 1, "{name}");
-        assert!(app.entry_details.is_some(), "{name}");
+        assert!(app.entry_details().is_some(), "{name}");
         assert!(screen(&mut app, 100, 30).contains(heading), "{name}");
         assert!(!press(&mut app, KeyCode::Esc));
-        assert!(app.entry_details.is_none(), "{name}");
+        assert!(app.entry_details().is_none(), "{name}");
         assert!(screen(&mut app, 100, 30).contains("1 entries | Sort: alias"));
     }
 
@@ -172,7 +172,7 @@ fn single_certificate_files_from_the_browser_open_in_details() {
         app.open_file(fixtures.join(name));
         assert!(app.error.is_none(), "{name}");
         assert_eq!(app.entries.len(), count, "{name}");
-        assert!(app.entry_details.is_none(), "{name}");
+        assert!(app.entry_details().is_none(), "{name}");
     }
 }
 
@@ -189,7 +189,7 @@ fn selecting_a_valid_empty_keystore_displays_its_absolute_path() {
 
     let expected = canonical_path::canonicalize(&path).unwrap();
     assert_eq!(app.keystore_path.as_deref(), Some(expected.as_path()));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
     let rendered = screen(&mut app, 200, 24);
     assert_eq!(
         rendered.lines().nth(20).unwrap().trim_end(),
@@ -211,7 +211,7 @@ fn selecting_a_valid_empty_keystore_displays_its_absolute_path() {
     assert!(!title.contains(expected.to_str().unwrap()));
     assert!(!title.contains("entries"));
     assert!(screen(&mut app, 200, 24).contains("This keystore contains no entries."));
-    assert!(app.password_prompt.is_none());
+    assert!(app.password_prompt().is_none());
     assert_eq!(fs::read(&path).unwrap(), data);
 }
 
@@ -263,7 +263,7 @@ fn a_missing_directory_does_not_close_the_browser() {
     assert!(rendered.contains("Could not open selection"));
     assert!(rendered.contains("removed-directory/"));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
 }
 
 #[test]
@@ -282,6 +282,6 @@ fn empty_directories_and_small_terminals_are_handled() {
     screen(&mut app, 1, 1);
     assert!(app.keystore_path.is_none());
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
     assert!(press(&mut app, KeyCode::Esc));
 }

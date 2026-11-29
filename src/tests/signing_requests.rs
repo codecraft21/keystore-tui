@@ -55,7 +55,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     select(&mut app, "server-key");
     press(&mut app, KeyCode::Char('S'));
     assert!(red_text(&mut app).contains("Nothing signed: the key 'server-key'"));
-    assert!(app.sign_menu.is_none());
+    assert!(app.sign_menu().is_none());
 
     let ca = add_authority(&mut app);
     app.modified = true;
@@ -72,18 +72,18 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     ));
     assert!(!rendered.contains("Warning"));
     assert!(!press(&mut app, KeyCode::Char('q')));
-    assert!(app.sign_menu.is_some());
+    assert!(app.sign_menu().is_some());
     press(&mut app, KeyCode::Esc);
-    assert!(app.sign_menu.is_none());
+    assert!(app.sign_menu().is_none());
     app.handle_sign_menu(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
 
     // Esc in the browser gives up.
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('r'));
     assert!(screen(&mut app, 120, 24).contains(" Certificate request to sign with 'ca' "));
     press(&mut app, KeyCode::Esc);
-    assert!(app.file_picker.is_none() && app.signing_request.is_none());
+    assert!(app.file_picker().is_none());
 
     // Files without a single readable request are not signed.
     sign_request(&mut app, "none");
@@ -91,7 +91,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     app.sign_request_file(0, &file("missing.csr"));
     assert!(red_text(&mut app).contains("Cannot read"));
     sign_request(&mut app, "trailing");
-    assert!(app.signing.is_none());
+    assert!(app.signing().is_none());
     assert!(red_text(&mut app).contains("'trailing.der' holds no certificate request."));
 
     sign_request(&mut app, "device");
@@ -108,7 +108,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     // Letters are typed into the form, and Esc closes it.
     assert!(!press(&mut app, KeyCode::Char('q')));
     press(&mut app, KeyCode::Esc);
-    assert!(app.signing.is_none());
+    assert!(app.signing().is_none());
 
     // The file name is asked next; Esc goes back to the form.
     sign_request(&mut app, "device");
@@ -135,7 +135,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
             false
         ))
     );
-    assert!(app.signing.is_none());
+    assert!(app.signing().is_none());
 
     // The file holds the new certificate, then the signer's chain.
     let blocks = crown::asn1::pem::parse(&fs::read_to_string(&expected).unwrap()).unwrap();
@@ -182,14 +182,14 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "only.der");
     assert!(red_text(&mut app).contains("use a .pem or .p7b name for the chain"));
-    assert!(app.signing.is_some());
+    assert!(app.signing().is_some());
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "only.der");
-    assert!(app.signing.is_none(), "{:?}", app.message);
+    assert!(app.signing().is_none(), "{:?}", app.message);
     let only = Certificate::parse(&fs::read(file("only.der")).unwrap()).unwrap();
     assert_eq!(only.verify_signature(authority.public_key()), Ok(true));
     assert_eq!(only.serial_number().len(), 16);
@@ -199,7 +199,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     sign_request(&mut app, "device");
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "reply.p7b");
-    assert!(app.signing.is_none(), "{:?}", app.message);
+    assert!(app.signing().is_none(), "{:?}", app.message);
     let p7b = fs::read(file("reply.p7b")).unwrap();
     assert!(!certificate_file::is_pem(&p7b));
     let parsed = certificate_file::parse(&p7b).unwrap();
@@ -219,7 +219,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "single.p7c");
-    assert!(app.signing.is_none(), "{:?}", app.message);
+    assert!(app.signing().is_none(), "{:?}", app.message);
     let p7c = fs::read(file("single.p7c")).unwrap();
     assert!(!certificate_file::is_pem(&p7c));
     let parsed = certificate_file::parse(&p7c).unwrap();
@@ -247,7 +247,7 @@ fn a_certificate_request_is_signed_into_a_new_certificate_file() {
     sign_request(&mut app, "subject.csr");
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "subject-reply.p7b");
-    assert!(app.signing.is_none(), "{:?}", app.message);
+    assert!(app.signing().is_none(), "{:?}", app.message);
     select(&mut app, "subject");
     reply(&mut app, "subject-reply.p7b");
     assert_eq!(
@@ -292,7 +292,7 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
     app.select_changed(to);
     press(&mut app, KeyCode::Char('S'));
     assert!(red_text(&mut app).contains("Nothing signed: the key's certificate cannot be read."));
-    assert!(app.sign_menu.is_none());
+    assert!(app.sign_menu().is_none());
 
     // A certificate that is not a CA's signs with a warning.
     let leaf = test_support::ed25519_certificate("late", "late", 6, 6);
@@ -308,7 +308,7 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
     app.select_changed(to);
     press(&mut app, KeyCode::Char('S'));
     assert_eq!(
-        app.sign_menu,
+        app.sign_menu(),
         Some((to, Some("its certificate is not a CA certificate")))
     );
     let shown = buffer(&mut app, 120, 24);
@@ -323,7 +323,7 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
 
     // A key that stops being readable after the form is not signed with.
     sign_request(&mut app, "device");
-    assert!(app.signing.is_some(), "{:?}", app.message);
+    assert!(app.signing().is_some(), "{:?}", app.message);
     press(&mut app, KeyCode::Enter);
     // Deleting the two entries before it puts a key that does not open,
     // 'server-key', at the place the signing was started for.
@@ -339,7 +339,7 @@ fn signing_needs_a_readable_key_and_certificate_and_warns_without_a_ca() {
         "{:?}",
         app.message
     );
-    assert!(app.signing.is_some());
+    assert!(app.signing().is_some());
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn a_generated_key_pair_is_signed_by_another_private_key() {
 
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('g'));
-    assert!(app.sign_menu.is_none());
+    assert!(app.sign_menu().is_none());
     assert!(screen(&mut app, 120, 30).contains(" Generate key pair signed by 'ca' "));
     press(&mut app, KeyCode::Down);
     type_password(&mut app, "Leaf.test");
@@ -435,7 +435,7 @@ fn a_key_pair_is_signed_in_a_pkcs12_keystore() {
     // An empty keystore has nothing to sign with, and nothing is asked.
     press(&mut app, KeyCode::Char('S'));
     app.handle_signing(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.sign_menu.is_none() && app.signing.is_none() && app.message.is_none());
+    assert!(app.sign_menu().is_none() && app.signing().is_none() && app.message.is_none());
     let ca = add_authority(&mut app);
 
     press(&mut app, KeyCode::Char('S'));
@@ -479,7 +479,7 @@ fn a_revocation_list_is_signed_into_a_new_file_and_read_back() {
 
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('l'));
-    assert!(app.sign_menu.is_none());
+    assert!(app.sign_menu().is_none());
     let rendered = screen(&mut app, 120, 30);
     assert!(rendered.contains(" Revocation list signed by 'ca' "));
     assert!(rendered.contains("CRL number           1"));
@@ -487,7 +487,7 @@ fn a_revocation_list_is_signed_into_a_new_file_and_read_back() {
     // Letters are typed into the form, and Esc closes it.
     assert!(!press(&mut app, KeyCode::Char('q')));
     press(&mut app, KeyCode::Esc);
-    assert!(app.revoking.is_none());
+    assert!(app.revoking().is_none());
 
     // The file name is asked next; Esc goes back to the form.
     press(&mut app, KeyCode::Char('S'));
@@ -512,7 +512,7 @@ fn a_revocation_list_is_signed_into_a_new_file_and_read_back() {
             false
         ))
     );
-    assert!(app.revoking.is_none());
+    assert!(app.revoking().is_none());
     let text = fs::read_to_string(&expected).unwrap();
     assert!(text.starts_with("-----BEGIN X509 CRL-----"));
     let list = CertificateList::from_pem(&text).unwrap();
@@ -540,7 +540,7 @@ fn a_revocation_list_is_signed_into_a_new_file_and_read_back() {
     press(&mut app, KeyCode::Enter);
     type_alias(&mut app, "one.der");
     assert!(red_text(&mut app).contains("already exists; choose another name."));
-    assert!(app.revoking.is_some());
+    assert!(app.revoking().is_some());
     // A keystore closed in between has no key to sign with.
     let document = app.document.take();
     type_alias(&mut app, "late.crl");
@@ -559,14 +559,14 @@ fn a_revocation_list_is_signed_into_a_new_file_and_read_back() {
     );
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
-    assert!(app.revoking.is_none());
+    assert!(app.revoking().is_none());
 
     // The list opens from the browser straight into its details.
     app.modified = false;
     app.open_file(expected.clone());
     assert_eq!(app.entries.len(), 1);
     assert_eq!(app.entries[0].kind(), "Revocation list");
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     let rendered = screen(&mut app, 120, 50);
     assert!(rendered.contains("Test CA — Revocation list"));
     assert!(rendered.contains("Revoked certificates (2):"));

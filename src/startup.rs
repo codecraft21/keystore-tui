@@ -222,13 +222,13 @@ mod tests {
             assert_eq!(app.entries.len(), count, "{name}");
             assert_eq!(app.warning.is_some(), skipped, "{name}");
             // Only a file with a single entry skips the list.
-            assert_eq!(app.entry_details.is_some(), count == 1, "{name}");
+            assert_eq!(app.entry_details().is_some(), count == 1, "{name}");
             if count == 1 {
                 assert!(!app.handle_key(ratatui::crossterm::event::KeyEvent::new(
                     KeyCode::Esc,
                     KeyModifiers::NONE,
                 )));
-                assert!(app.entry_details.is_none(), "{name}");
+                assert!(app.entry_details().is_none(), "{name}");
             }
             assert_eq!(app.visible.len(), count, "{name}");
         }

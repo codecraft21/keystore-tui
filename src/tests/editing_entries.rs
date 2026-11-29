@@ -72,14 +72,14 @@ fn unsaved_changes_are_confirmed_before_quitting_or_opening_a_file() {
     assert!(!press(&mut app, KeyCode::Char('q')));
     assert!(screen(&mut app, 120, 24).contains("Quit without saving the changes?"));
     assert!(!press(&mut app, KeyCode::Esc));
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('o'));
     assert!(screen(&mut app, 120, 24).contains("discards the unsaved changes"));
-    assert!(app.file_picker.is_none());
+    assert!(app.file_picker().is_none());
     press(&mut app, KeyCode::Char('y'));
-    assert!(app.file_picker.is_some());
+    assert!(app.file_picker().is_some());
     // Cancelling the browser keeps the changes.
     press(&mut app, KeyCode::Esc);
     assert!(app.modified);
@@ -112,13 +112,13 @@ fn save_as_writes_a_new_file_and_switches_to_it() {
     type_password(&mut app, "store.jks");
     press(&mut app, KeyCode::Enter);
     assert!(red_text(&mut app).contains("already exists"));
-    assert!(app.save_as.is_some());
+    assert!(app.save_as().is_some());
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
     type_password(&mut app, "store-copy.jks");
     press(&mut app, KeyCode::Enter);
 
     let copy = canonical_path::canonicalize(&copy).unwrap();
-    assert!(app.save_as.is_none());
+    assert!(app.save_as().is_none());
     assert!(!app.modified);
     assert_eq!(app.keystore_path.as_deref(), Some(copy.as_path()));
     assert_eq!(aliases(&copy), ["server-key"]);
@@ -143,7 +143,7 @@ fn certificate_files_cannot_be_changed() {
         assert!(!screen(&mut app, 120, 24).contains("d Delete |"), "{name}");
         for key in ['d', 'w', 'W'] {
             press(&mut app, KeyCode::Char(key));
-            assert!(app.confirm.is_none() && app.save_as.is_none(), "{name}");
+            assert!(app.confirm.is_none() && app.save_as().is_none(), "{name}");
             assert!(red_text(&mut app).contains(NOT_EDITABLE), "{name} {key}");
         }
         assert_eq!(fs::read(&path).unwrap(), data, "{name}");
@@ -175,7 +175,7 @@ fn renaming_an_entry_keeps_alias_order_and_is_written_on_save() {
     press(&mut app, KeyCode::Backspace);
     // Confirming the unchanged alias changes nothing.
     press(&mut app, KeyCode::Enter);
-    assert!(app.alias_prompt.is_none() && !app.modified);
+    assert!(app.alias_prompt().is_none() && !app.modified);
 
     press(&mut app, KeyCode::Char('r'));
     for (alias, error) in [
@@ -184,7 +184,7 @@ fn renaming_an_entry_keeps_alias_order_and_is_written_on_save() {
     ] {
         type_alias(&mut app, alias);
         assert!(red_text(&mut app).contains(error), "{alias}");
-        assert!(app.alias_prompt.is_some() && !app.modified);
+        assert!(app.alias_prompt().is_some() && !app.modified);
     }
     // Aliases are stored in lower case, as Java does.
     type_alias(&mut app, "Zulu-Ü");
@@ -202,7 +202,7 @@ fn renaming_an_entry_keeps_alias_order_and_is_written_on_save() {
     // Esc cancels.
     press(&mut app, KeyCode::Char('r'));
     press(&mut app, KeyCode::Esc);
-    assert!(app.alias_prompt.is_none() && !app.modified);
+    assert!(app.alias_prompt().is_none() && !app.modified);
 }
 
 #[test]
@@ -238,15 +238,15 @@ fn importing_a_certificate_adds_a_trusted_entry() {
         press(&mut app, KeyCode::Enter);
         assert!(red_text(&mut app).contains(error), "{name}");
         assert!(
-            app.file_picker.is_none() && app.alias_prompt.is_none(),
+            app.file_picker().is_none() && app.alias_prompt().is_none(),
             "{name}"
         );
-        assert!(!app.modified && !app.importing, "{name}");
+        assert!(!app.modified, "{name}");
     }
     // Cancelling the browser leaves the import.
     press(&mut app, KeyCode::Char('i'));
     press(&mut app, KeyCode::Esc);
-    assert!(!app.importing);
+    assert!(app.file_picker().is_none());
     assert_eq!(app.keystore_path.as_deref(), Some(path.as_path()));
 
     press(&mut app, KeyCode::Char('i'));
@@ -278,7 +278,7 @@ fn importing_a_certificate_adds_a_trusted_entry() {
     );
     // The imported entry opens in the details like any other.
     press(&mut app, KeyCode::Enter);
-    assert!(app.entry_details.is_some());
+    assert!(app.entry_details().is_some());
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('w'));
@@ -296,20 +296,20 @@ fn rename_and_import_need_an_editable_keystore() {
     app.open_file(path);
     for key in ['r', 'i', 'g', 'c', 'R', 'C', 'S', 'G'] {
         press(&mut app, KeyCode::Char(key));
-        assert!(app.alias_prompt.is_none() && app.file_picker.is_none());
-        assert!(app.secret_choice.is_none());
-        assert!(app.generating.is_none() && app.requesting.is_none());
-        assert!(app.reply.is_none() && app.chain_menu.is_none());
-        assert!(app.sign_menu.is_none());
+        assert!(app.alias_prompt().is_none() && app.file_picker().is_none());
+        assert!(app.secret_choice().is_none());
+        assert!(app.generating().is_none() && app.requesting().is_none());
+        assert!(app.chain_menu().is_none());
+        assert!(app.sign_menu().is_none());
         assert!(red_text(&mut app).contains(NOT_EDITABLE), "{key}");
     }
     let mut app = App::default();
     for key in ['r', 'i', 'g', 'c', 'R', 'C', 'S', 'G'] {
         press(&mut app, KeyCode::Char(key));
-        assert!(app.message.is_none() && app.file_picker.is_none());
-        assert!(app.secret_choice.is_none());
-        assert!(app.generating.is_none() && app.requesting.is_none());
-        assert!(app.sign_menu.is_none());
+        assert!(app.message.is_none() && app.file_picker().is_none());
+        assert!(app.secret_choice().is_none());
+        assert!(app.generating().is_none() && app.requesting().is_none());
+        assert!(app.sign_menu().is_none());
     }
 }
 
