@@ -2,6 +2,7 @@
 //! password, the "save as" name prompt, and replacing a file atomically.
 use crate::path_input::PathInput;
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -563,7 +564,7 @@ impl Document {
             ));
         }
         let mut has_keys = false;
-        let mut seen_aliases: Vec<String> = Vec::new();
+        let mut seen_aliases = HashSet::new();
         let mut locked = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             match &entry.content {
@@ -616,12 +617,11 @@ impl Document {
             }
             if to_java {
                 let alias = entry.alias.to_lowercase();
-                if seen_aliases.contains(&alias) {
+                if let Some(duplicate) = seen_aliases.replace(alias) {
                     return Err(format!(
-                        "Not converted: two entries would share the alias '{alias}'."
+                        "Not converted: two entries would share the alias '{duplicate}'."
                     ));
                 }
-                seen_aliases.push(alias);
             }
         }
         if target == Format::Jceks
@@ -652,6 +652,7 @@ impl Document {
     ) -> Result<Vec<u8>, String> {
         let password = self.password();
         let to_java = target != Format::Pkcs12;
+        let mut seen_aliases = HashSet::new();
         let mut expected: Vec<Converted> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let key_password = key_passwords
@@ -699,7 +700,7 @@ impl Document {
             } else {
                 entry.alias.clone()
             };
-            if to_java && expected.iter().any(|other| other.alias == alias) {
+            if to_java && !seen_aliases.insert(alias.clone()) {
                 return Err(format!(
                     "Not converted: two entries would share the alias '{alias}'."
                 ));
