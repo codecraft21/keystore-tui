@@ -165,16 +165,11 @@ pub(crate) fn summarize_with_alias(encoding: &[u8]) -> Option<(Summary, Option<S
     let parsed_subject = Name::parse(&mut Reader::new(subject)).ok();
     let alias = parsed_subject.as_ref().and_then(name_alias);
     let subject = parsed_subject.as_ref().map(name_text).unwrap_or_default();
+    let weaknesses = security::key_weakness(&algorithm, key_size)
+        .into_iter()
+        .collect();
     Some((
-        Summary {
-            subject,
-            weaknesses: security::key_weakness(&algorithm, key_size)
-                .into_iter()
-                .collect(),
-            algorithm,
-            key_size,
-            not_after: None,
-        },
+        Summary::new(subject, algorithm, key_size, None, weaknesses),
         alias,
     ))
 }

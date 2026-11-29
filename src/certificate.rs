@@ -4,8 +4,6 @@ pub mod extensions;
 pub mod security;
 pub mod signature;
 
-use std::borrow::Cow;
-
 use crown::{
     asn1::{Asn1Time, Reader, der::Class, oid},
     x509::name::Name,
@@ -24,20 +22,40 @@ pub struct Summary {
     pub not_after: Option<Asn1Time>,
     /// Weak key or signature choices, in that order; empty when none are found.
     pub weaknesses: Vec<security::Weakness>,
+    key_size_text: Option<String>,
+    expiry_text: Option<String>,
 }
 
 impl Summary {
-    /// The key size, or "-" without allocating when it is unknown.
-    pub fn key_size_text(&self) -> Cow<'static, str> {
-        self.key_size
-            .map_or("-".into(), |bits| format!("{bits} bits").into())
+    pub fn new(
+        subject: String,
+        algorithm: String,
+        key_size: Option<u32>,
+        not_after: Option<Asn1Time>,
+        weaknesses: Vec<security::Weakness>,
+    ) -> Self {
+        let key_size_text = key_size.map(|bits| format!("{bits} bits"));
+        let expiry_text =
+            not_after.map(|time| format!("{:04}-{:02}-{:02}", time.year, time.month, time.day));
+        Self {
+            subject,
+            algorithm,
+            key_size,
+            not_after,
+            weaknesses,
+            key_size_text,
+            expiry_text,
+        }
     }
 
-    /// The expiry date, or "-" without allocating when there is none.
-    pub fn expiry_text(&self) -> Cow<'static, str> {
-        self.not_after.map_or("-".into(), |time| {
-            format!("{:04}-{:02}-{:02}", time.year, time.month, time.day).into()
-        })
+    /// The key size, or "-" when it is unknown.
+    pub fn key_size_text(&self) -> &str {
+        self.key_size_text.as_deref().unwrap_or("-")
+    }
+
+    /// The expiry date, or "-" when there is none.
+    pub fn expiry_text(&self) -> &str {
+        self.expiry_text.as_deref().unwrap_or("-")
     }
 
     pub fn is_expired(&self, now: i64) -> bool {
@@ -89,13 +107,7 @@ pub(crate) fn summarize_full(der: &[u8]) -> Option<Summarized<'_>> {
     let subject_name = Name::parse(&mut Reader::new(subject)).ok();
     let subject_display = subject_name.as_ref().map(name_text).unwrap_or_default();
     Some(Summarized {
-        summary: Summary {
-            subject: subject_display,
-            algorithm: name,
-            key_size,
-            not_after: Some(not_after),
-            weaknesses,
-        },
+        summary: Summary::new(subject_display, name, key_size, Some(not_after), weaknesses),
         issuer,
         subject,
         subject_name,
@@ -267,6 +279,8 @@ mod tests {
             let summary = summarize(&certificate(algorithm, key, &expiry)).unwrap();
             assert_eq!(summary.algorithm, name);
             assert_eq!(summary.key_size, size, "{name}");
+            let expected_size_text = size.map_or_else(|| "-".into(), |bits| format!("{bits} bits"));
+            assert_eq!(summary.key_size_text(), expected_size_text, "{name}");
             assert_eq!(summary.expiry_text(), "2051-02-03");
         }
     }

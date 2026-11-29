@@ -105,15 +105,14 @@ pub fn visible_entries(entries: &[KeystoreEntry], filter: &str, order: SortOrder
 mod tests {
     use super::*;
     use crate::keystore::{Content, Kind};
-    use crate::test_support::fixture_summary;
+    use crate::test_support::{fixture_summary, fixture_summary_with_expiry};
     use crown::asn1::Asn1Time;
 
     fn entry(alias: &str, expiry: Option<(i32, u8, u8)>) -> KeystoreEntry {
         KeystoreEntry {
             alias: alias.into(),
-            certificate: expiry.map(|(year, month, day)| Summary {
-                not_after: Some(Asn1Time::new(year, month, day, 0, 0, 0, true).unwrap()),
-                ..fixture_summary()
+            certificate: expiry.map(|(year, month, day)| {
+                fixture_summary_with_expiry(Asn1Time::new(year, month, day, 0, 0, 0, true).unwrap())
             }),
             content: Content::Certificates {
                 kind: Kind::TrustedCertificate,

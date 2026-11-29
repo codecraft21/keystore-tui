@@ -55,10 +55,7 @@ fn example_fixture_has_twenty_certificates_and_two_expired_entries() {
 #[test]
 fn entry_list_shows_certificate_algorithm_key_size_and_expiry() {
     let mut app = App::default();
-    let expired = Summary {
-        not_after: Some(Asn1Time::new(2001, 2, 3, 0, 0, 0, true).unwrap()),
-        ..fixture_summary()
-    };
+    let expired = fixture_summary_with_expiry(Asn1Time::new(2001, 2, 3, 0, 0, 0, true).unwrap());
     app.show_entries(
         PathBuf::from("/keystore.jks"),
         vec![

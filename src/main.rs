@@ -868,12 +868,10 @@ impl App {
                 let rows = self.visible.iter().enumerate().map(|(position, &index)| {
                     let entry = &self.entries[index];
                     let is_selected = selected == Some(position);
-                    let mut cells =
-                        vec![Cell::from(entry.alias.as_str()), Cell::from(entry.kind())];
-                    match &entry.certificate {
+                    let [algorithm, key_size, expiry, crypto] = match &entry.certificate {
                         Some(summary) => {
                             let expiry = Cell::from(summary.expiry_text());
-                            cells.extend([
+                            [
                                 Cell::from(summary.algorithm.as_str()),
                                 Cell::from(summary.key_size_text()),
                                 match (entry_list::expiry_status(summary, now), is_selected) {
@@ -894,11 +892,18 @@ impl App {
                                         .bg(Color::Rgb(255, 175, 0)),
                                     (false, false) => Cell::from("Weak").fg(Color::Yellow),
                                 },
-                            ]);
+                            ]
                         }
-                        None => cells.extend(["-", "-", "-", "-"].map(Cell::from)),
-                    }
-                    let row = Row::new(cells);
+                        None => ["-", "-", "-", "-"].map(Cell::from),
+                    };
+                    let row = Row::new([
+                        Cell::from(entry.alias.as_str()),
+                        Cell::from(entry.kind()),
+                        algorithm,
+                        key_size,
+                        expiry,
+                        crypto,
+                    ]);
                     if is_selected {
                         row.style(
                             Style::default()

@@ -33,13 +33,17 @@ pub fn fixture_certificate_der() -> &'static [u8] {
 
 /// What the entry list shows for the fixture certificate.
 pub fn fixture_summary() -> Summary {
-    Summary {
-        subject: "CN=JKS TUI test fixture".into(),
-        algorithm: "EC".into(),
-        key_size: Some(256),
-        not_after: Some(Asn1Time::new(2036, 10, 9, 19, 48, 29, true).unwrap()),
-        weaknesses: vec![],
-    }
+    fixture_summary_with_expiry(Asn1Time::new(2036, 10, 9, 19, 48, 29, true).unwrap())
+}
+
+pub fn fixture_summary_with_expiry(not_after: Asn1Time) -> Summary {
+    Summary::new(
+        "CN=JKS TUI test fixture".into(),
+        "EC".into(),
+        Some(256),
+        Some(not_after),
+        vec![],
+    )
 }
 
 pub struct TestDirectory {

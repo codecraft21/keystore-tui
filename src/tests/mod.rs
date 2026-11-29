@@ -8,11 +8,10 @@ use crown::asn1::Asn1Time;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use super::*;
-use certificate::Summary;
 use keystore::{Content, Kind};
 use test_support::{
     KEYTOOL_JKS, TestDirectory, UNICODE_ALIAS_JKS, UNICODE_PASSWORD_JKS, empty_keystore,
-    fixture_summary, mixed_keystore,
+    fixture_summary, fixture_summary_with_expiry, mixed_keystore,
 };
 
 mod browser;
