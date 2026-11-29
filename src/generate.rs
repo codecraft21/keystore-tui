@@ -893,16 +893,20 @@ mod tests {
     fn generate_prime_skips_candidates_with_p_minus_1_divisible_by_e() {
         struct PrefixedRng {
             first: Option<[u8; 8]>,
-            draws: usize,
+            candidate_draws: usize,
             fallback: Mixed,
         }
 
         impl TryRng for PrefixedRng {
             fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), String> {
-                self.draws += 1;
                 if let Some(bytes) = self.first.take() {
+                    assert_eq!(out.len(), bytes.len());
+                    self.candidate_draws += 1;
                     out.copy_from_slice(&bytes);
                 } else {
+                    if out.len() == 8 {
+                        self.candidate_draws += 1;
+                    }
                     self.fallback.fill_bytes(out);
                 }
                 Ok(())
@@ -910,30 +914,42 @@ mod tests {
         }
 
         const E: u64 = 65537;
-        // Construct an odd 64-bit prime candidate with top two bits set and
-        // cand % E == 1, i.e., (cand - 1) % E == 0.
-        let mut rejected = ((0xc000_0000_0000_0001u64 / E) + 1) * E + 1;
-        if rejected.is_multiple_of(2) {
-            rejected += E;
-        }
-        assert_eq!(rejected >> 62, 0b11);
-        assert_eq!(rejected % 2, 1);
-        assert_eq!(rejected % E, 1);
+        // 64-bit prime with top two bits set, odd, and rejected % E == 1
+        // (so (rejected - 1) % E == 0). Because it is prime, only the exponent
+        // coprimality filter can reject it.
+        const REJECTED: u64 = 0xc000_0000_0002_c003;
+        assert_eq!(REJECTED >> 62, 0b11);
+        assert_eq!(REJECTED % 2, 1);
+        assert_eq!(REJECTED % E, 1);
+
+        let rejected_bn = Bn::from_u64(REJECTED);
+        assert!(
+            small_primes()
+                .iter()
+                .all(|&p| rejected_bn.rem_small(p) != 0),
+            "fixture must pass small-prime trial division"
+        );
+        let mut check_mixed = Mixed(13);
+        let mut check_rng = InfallibleRng(&mut check_mixed);
+        assert_eq!(
+            is_probable_prime(&rejected_bn, 16, &mut check_rng),
+            Ok(true),
+            "fixture must pass Miller-Rabin primality testing"
+        );
 
         let mut rng = PrefixedRng {
-            first: Some(rejected.to_be_bytes()),
-            draws: 0,
+            first: Some(REJECTED.to_be_bytes()),
+            candidate_draws: 0,
             fallback: Mixed(7),
         };
         let prime = generate_prime(64, E, small_primes(), &mut rng).unwrap();
         assert!(
-            rng.draws > 1,
+            rng.candidate_draws > 1,
             "first candidate with cand % e == 1 must be skipped"
         );
-        assert_ne!(*prime, Bn::from_u64(rejected));
+        assert_ne!(*prime, rejected_bn);
         assert_eq!(prime.bit_len(), 64);
         assert!(!prime.is_even());
-        assert_ne!(prime.rem_small(E), 1);
         assert_ne!(prime.sub(&Bn::one()).unwrap().rem_small(E), 0);
         assert!(small_primes().iter().all(|&p| prime.rem_small(p) != 0));
     }
