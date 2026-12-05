@@ -5,6 +5,9 @@ All notable changes to keystore-tui are listed here. Versions follow
 
 ## 1.2.0
 
+- Fix entry detail scrolling stopping at row 65,535 so large entries (such as
+  revocation lists with tens of thousands of revoked certificates) scroll all
+  the way to the end across the details, ASN.1, and PEM views.
 - Import private keys encrypted in OpenSSL's legacy PEM format (`RSA PRIVATE KEY`
   and `EC PRIVATE KEY` with `Proc-Type: 4,ENCRYPTED` and `DEK-Info` headers
   using `AES-128-CBC`, `AES-192-CBC`, `AES-256-CBC`, `DES-EDE3-CBC`, or

@@ -188,7 +188,7 @@ fn shown_lines(starts: &[usize], top: usize, height: u16) -> (std::ops::Range<us
     let lines = starts.len() - 1;
     let first = (starts.partition_point(|&start| start <= top) - 1).min(lines);
     let last = starts
-        .partition_point(|&start| start < top + usize::from(height))
+        .partition_point(|&start| start < top.saturating_add(usize::from(height)))
         .clamp(first, lines);
     let offset = u16::try_from(top.saturating_sub(starts[first])).unwrap_or(u16::MAX);
     (first..last, offset)
@@ -251,9 +251,9 @@ pub struct EntryDetails {
     details_focused: bool,
     sha1: bool,
     pane: Pane,
-    scroll: u16,
-    page: u16,
-    max_scroll: u16,
+    scroll: usize,
+    page: usize,
+    max_scroll: usize,
     /// The opened file, shown below the panes. Exports are suggested, and
     /// relative export names resolved, in its directory.
     path: PathBuf,
@@ -708,16 +708,15 @@ impl EntryDetails {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs() as i64);
-        let page = inner.height.max(1);
+        let page = usize::from(inner.height.max(1));
         let (max_scroll, scroll) = {
             let text = self.text(now);
             let starts = self.cached_row_starts(&text, inner.width);
             let total = starts[starts.len() - 1];
-            let max_scroll =
-                u16::try_from(total.saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX);
+            let max_scroll = total.saturating_sub(usize::from(inner.height));
             let scroll = self.scroll.min(max_scroll);
             // Only the lines holding the shown rows are wrapped and drawn.
-            let (lines, offset) = shown_lines(&starts, usize::from(scroll), inner.height);
+            let (lines, offset) = shown_lines(&starts, scroll, inner.height);
             frame.render_widget(
                 Paragraph::new(text.borrowed(lines))
                     .wrap(Wrap { trim: false })
@@ -1674,6 +1673,93 @@ mod tests {
         assert!(text.contains("Issuer: CN=evil\\u{a}Issuer: CN=Trusted\\u{1b}[31m"));
         assert!(!text.contains("\nIssuer: CN=Trusted"));
         assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn large_crl_scrolls_past_u16_max_to_the_final_line() {
+        use crown::{
+            asn1::{Asn1Time, oid},
+            x509::name::Name,
+        };
+
+        let ed25519 =
+            der::algorithm_identifier(&ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None);
+        let this_update = Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap();
+        let time = der::time(&this_update);
+        // Each revoked certificate adds two detail lines, so 34,000 entries
+        // exceed 65,535 rows well past u16::MAX.
+        let revoked_count: i64 = 34_000;
+        let mut revoked_bytes = Vec::with_capacity((revoked_count as usize) * 24);
+        for serial in 1..=revoked_count {
+            let mut item = der::integer_i64(serial);
+            item.extend_from_slice(&time);
+            revoked_bytes.extend_from_slice(&der::sequence(&item));
+        }
+        let tbs = der::sequence(
+            &[
+                ed25519.clone(),
+                Name::from_common_name("large-crl-ca").encode(),
+                time,
+                der::sequence(&revoked_bytes),
+            ]
+            .concat(),
+        );
+        let crl = der::sequence(&[tbs, ed25519, der::bit_string(0, &[1, 2, 3])].concat());
+        let crl_entry = KeystoreEntry {
+            content: Content::Crl(crl),
+            ..entry(vec![])
+        };
+
+        let mut view = EntryDetails::new(&crl_entry, Path::new(""));
+        let top_screen = draw(&mut view, 90, 24);
+        let u16_max = usize::from(u16::MAX);
+        assert!(view.max_scroll > u16_max + view.page);
+        assert!(top_screen.contains("Issuer: CN=large-crl-ca"));
+        assert!(!top_screen.contains("Whether the list is current"));
+
+        // Stepping across the 65,535 boundary with Down and PageDown advances past u16::MAX.
+        view.scroll = u16_max;
+        view.handle_key(KeyCode::Down);
+        assert_eq!(view.scroll, u16_max + 1);
+        view.handle_key(KeyCode::PageDown);
+        assert_eq!(view.scroll, u16_max + 1 + view.page);
+        let mid_screen = draw(&mut view, 90, 24);
+        assert_eq!(view.scroll, u16_max + 1 + view.page);
+        assert!(mid_screen.contains("Serial Number: 0x"));
+
+        // End reaches the true bottom past 65,535 and renders the final line cleanly.
+        view.handle_key(KeyCode::End);
+        assert_eq!(view.scroll, view.max_scroll);
+        let end_screen = draw(&mut view, 90, 24);
+        assert_eq!(view.scroll, view.max_scroll);
+        assert!(end_screen.contains("Serial Number: 0x84D0"));
+        assert!(end_screen.contains(
+            "Whether the list is current, and whether its issuer is trusted, is not checked."
+        ));
+
+        // PageUp moves back from the bottom (still > u16::MAX) and PageDown reaches it again.
+        view.handle_key(KeyCode::PageUp);
+        assert!(view.scroll > u16_max);
+        assert!(view.scroll < view.max_scroll);
+        let before_end = draw(&mut view, 90, 24);
+        assert!(!before_end.contains("Whether the list is current"));
+        view.handle_key(KeyCode::PageDown);
+        assert_eq!(view.scroll, view.max_scroll);
+        let back_at_end = draw(&mut view, 90, 24);
+        assert!(back_at_end.contains(
+            "Whether the list is current, and whether its issuer is trusted, is not checked."
+        ));
+
+        // Home returns to the start.
+        view.handle_key(KeyCode::Home);
+        assert_eq!(view.scroll, 0);
+        assert!(draw(&mut view, 90, 24).contains("Issuer: CN=large-crl-ca"));
+
+        // Local wrap offset stays small even when global row starts exceed u16::MAX.
+        assert_eq!(
+            shown_lines(&[0, 70_000, 70_003, 70_004], 70_002, 5),
+            (1..3, 2)
+        );
     }
 
     #[test]
