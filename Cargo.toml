@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "Terminal UI for inspecting and editing JKS, JCEKS, and PKCS12 keystores, certificates, requests, and revocation lists"
 license = "Apache-2.0"
 repository = "https://github.com/codecraft21/keystore-tui"
-homepage = "https://github.com/codecraft21/keystore-tui"
 readme = "README.md"
 keywords = ["keystore", "pkcs12", "jks", "x509", "tui"]
 categories = ["command-line-utilities", "cryptography"]
