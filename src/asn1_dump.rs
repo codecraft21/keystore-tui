@@ -189,16 +189,18 @@ fn encapsulates(content: &[u8]) -> bool {
     let Ok(raw) = reader.read_raw_tlv() else {
         return false;
     };
+    if !reader.is_empty() {
+        return false;
+    }
     let Ok((tag, inner)) = Reader::new(raw).read_tlv() else {
         return false;
     };
-    let plausible = if tag.constructed {
+    if tag.constructed {
         well_formed(inner, 0)
     } else {
         tag.class == Class::Universal
             && matches!(tag.number, 1..=6 | 12 | 19 | 22 | 23 | 24 | 26 | 30)
-    };
-    reader.is_empty() && plausible
+    }
 }
 
 /// Whether `content` is a complete list of elements, recursively.
@@ -350,6 +352,9 @@ impl<'a> Dumper<'a> {
         // An attribute's values follow its type; a challenge password's are hidden.
         let mut hide_values = false;
         while !reader.is_empty() {
+            if self.full() {
+                return;
+            }
             let rest = &content[content.len() - reader.remaining()..];
             let element = reader.read_raw_tlv().and_then(|raw| {
                 Reader::new(raw)
@@ -779,6 +784,78 @@ mod tests {
             request_dump.lines.last().unwrap(),
             &format!("Output stopped after {MAX_LINES} lines.")
         );
+    }
+
+    #[test]
+    fn line_limit_boundary_and_request_withholding_past_limit() {
+        let stop_note = format!("Output stopped after {MAX_LINES} lines.");
+
+        // Exact MAX_LINES elements (1 outer SEQUENCE + MAX_LINES - 1 NULLs): not truncated.
+        let exact = der::sequence(&[0x05, 0x00].repeat(MAX_LINES - 1));
+        for request in [false, true] {
+            let result = dump(&exact, request);
+            assert_eq!(result.lines.len(), MAX_LINES, "request={request}");
+            assert!(!result.withheld, "request={request}");
+            assert_ne!(result.lines.last().unwrap(), &stop_note);
+        }
+
+        // MAX_LINES + 1 elements: truncated; withheld only for requests.
+        let over = der::sequence(&[0x05, 0x00].repeat(MAX_LINES));
+        for request in [false, true] {
+            let result = dump(&over, request);
+            assert_eq!(result.lines.len(), MAX_LINES + 1, "request={request}");
+            assert_eq!(result.withheld, request, "request={request}");
+            assert_eq!(result.lines.last().unwrap(), &stop_note);
+        }
+
+        // Empty constructed element on line MAX_LINES: not truncated.
+        let mut exact_empty_body = [0x05, 0x00].repeat(MAX_LINES - 2);
+        exact_empty_body.extend_from_slice(&[0x30, 0x00]);
+        let exact_empty = der::sequence(&exact_empty_body);
+        for request in [false, true] {
+            let result = dump(&exact_empty, request);
+            assert_eq!(result.lines.len(), MAX_LINES, "request={request}");
+            assert!(!result.withheld, "request={request}");
+            assert!(result.lines.last().unwrap().ends_with("SEQUENCE (empty)"));
+        }
+
+        // CSR with challenge password and trailing undecodable bytes past MAX_LINES
+        // stays truncated and withheld without leaking secret or trailing bytes.
+        let challenge_password = der::sequence(
+            &[
+                oid(OID_CHALLENGE_PASSWORD),
+                der::set(&der::utf8_string("synthetic-limit-secret")),
+            ]
+            .concat(),
+        );
+        let filler = der::sequence(&[0x05, 0x00].repeat(MAX_LINES));
+        let trailing = [0x05, 0x05];
+
+        let mut csr_early_secret =
+            ed25519_request("device", &[challenge_password.clone(), filler.clone()]);
+        csr_early_secret.extend_from_slice(&trailing);
+        let result = dump(&csr_early_secret, true);
+        let text = joined(&result);
+        assert!(result.withheld);
+        assert_eq!(result.lines.len(), MAX_LINES + 1);
+        assert_eq!(result.lines.last().unwrap(), &stop_note);
+        assert!(text.contains("SET (challenge password; not shown)"));
+        assert!(!text.contains("synthetic-limit-secret"));
+        assert!(!text.contains(&hex(b"synthetic-limit-secret")[..20]));
+        assert!(!text.contains("05:05"));
+
+        // Even when the challenge password and trailing undecodable bytes occur past MAX_LINES,
+        // truncation withholds the CSR.
+        let mut csr_late_secret = ed25519_request("device", &[filler, challenge_password]);
+        csr_late_secret.extend_from_slice(&trailing);
+        let result = dump(&csr_late_secret, true);
+        let text = joined(&result);
+        assert!(result.withheld);
+        assert_eq!(result.lines.len(), MAX_LINES + 1);
+        assert_eq!(result.lines.last().unwrap(), &stop_note);
+        assert!(!text.contains("synthetic-limit-secret"));
+        assert!(!text.contains(&hex(b"synthetic-limit-secret")[..20]));
+        assert!(!text.contains("05:05"));
     }
 
     #[test]
