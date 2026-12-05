@@ -393,6 +393,7 @@ impl App {
             .map(|entry| entry.alias.to_lowercase())
             .collect();
         let (mut copied, mut skipped, mut failed) = (0, Vec::new(), None);
+        let mut batch = document.import(&mut self.entries);
         for index in picked {
             // Aliases are stored in lower case, as Java looks them up.
             let alias = selection.entries[index].alias.to_lowercase();
@@ -403,18 +404,12 @@ impl App {
             let result = selection
                 .item(index, password_for(index))
                 .and_then(|item| match item {
-                    Item::Certificate(certificate) => {
-                        document.import_certificate(&mut self.entries, alias.clone(), &certificate)
-                    }
-                    Item::Key(key, chain) => {
-                        document.import_key_pair(&mut self.entries, alias.clone(), &key, &chain)
-                    }
-                    Item::Secret(key) => {
-                        document.import_secret_key(&mut self.entries, alias.clone(), &key)
-                    }
+                    Item::Certificate(certificate) => batch.certificate(&alias, &certificate),
+                    Item::Key(key, chain) => batch.key_pair(&alias, &key, &chain),
+                    Item::Secret(key) => batch.secret_key(&alias, &key),
                 });
             match result {
-                Ok(_) => {
+                Ok(()) => {
                     existing.insert(alias);
                     copied += 1;
                 }
@@ -424,6 +419,7 @@ impl App {
                 }
             }
         }
+        batch.finish();
         let entries = if copied == 1 { "entry" } else { "entries" };
         let mut message = format!("Imported {copied} {entries} from '{}'.", selection.file);
         if !skipped.is_empty() {

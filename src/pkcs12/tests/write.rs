@@ -894,3 +894,65 @@ fn bulk_add_helpers_match_insert_without_relisting() {
     assert!(!verified.incomplete);
     assert_eq!(verified.entries, expected_entries);
 }
+
+#[test]
+fn mark_and_roll_back_restore_bags_and_safes() {
+    use crate::test_support::metadata_certificate;
+
+    let ca = metadata_certificate("ca", "ca", &[1], &[]);
+    let leaf = metadata_certificate("leaf", "ca", &[2], &[]);
+    let existing = metadata_certificate("existing", "existing", &[3], &[]);
+    let key = synthetic_pkcs8(b"synthetic private key");
+    let secret = crate::secret_key::to_pkcs8(&crate::secret_key::SecretKey {
+        algorithm: "AES".into(),
+        key: Zeroizing::new(vec![0x22; 16]),
+    })
+    .unwrap();
+
+    let mut writable = Writable::empty("changeit");
+    // Only an encrypted safe at first so adding a key appends a plain safe too.
+    writable.safes = vec![Some(PBE_ITERATIONS)];
+    let initial_entries = writable
+        .insert_trusted_certificate("existing", &existing)
+        .unwrap();
+    let bags_before: Vec<Vec<u8>> = writable.bags.iter().map(|bag| bag.raw.clone()).collect();
+    let safes_before = writable.safes.clone();
+    let sources_before = writable.sources.clone();
+
+    let mark = writable.mark();
+    writable
+        .add_private_key("key", &key, &[leaf, ca], &mut TestRng(1))
+        .unwrap();
+    assert!(writable.bags.len() > bags_before.len());
+    assert_eq!(writable.safes, [Some(PBE_ITERATIONS), None]);
+
+    writable.roll_back(mark);
+    assert_eq!(
+        writable
+            .bags
+            .iter()
+            .map(|bag| bag.raw.clone())
+            .collect::<Vec<_>>(),
+        bags_before
+    );
+    assert_eq!(writable.safes, safes_before);
+    assert_eq!(writable.sources, sources_before);
+
+    // Same for add_secret_key.
+    let mark = writable.mark();
+    writable
+        .add_secret_key("secret", &secret, 1_700_000_000_000, &mut TestRng(2))
+        .unwrap();
+    assert!(writable.bags.len() > bags_before.len());
+    assert_eq!(writable.safes, [Some(PBE_ITERATIONS), None]);
+
+    writable.roll_back(mark);
+    assert_eq!(writable.bags.len(), bags_before.len());
+    assert_eq!(writable.safes, safes_before);
+    assert_eq!(writable.listing(), initial_entries);
+    let encoded = writable.encode(&mut TestRng(3)).unwrap();
+    assert_eq!(
+        parse(&encoded).unwrap().verify("changeit").unwrap().entries,
+        initial_entries
+    );
+}

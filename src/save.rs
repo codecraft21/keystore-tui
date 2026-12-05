@@ -239,6 +239,17 @@ impl Document {
         }
     }
 
+    /// Begins a batch of imports into the keystore, deferring PKCS12 entry
+    /// relisting until [`Import::finish`].
+    pub fn import<'a>(&'a mut self, entries: &'a mut Vec<KeystoreEntry>) -> Import<'a> {
+        Import {
+            document: self,
+            entries,
+            dirty: false,
+            added_key_leaves: Vec::new(),
+        }
+    }
+
     /// Adds `certificate` as a trusted certificate named `alias`, and
     /// returns where it is listed.
     pub fn import_certificate(
@@ -247,37 +258,10 @@ impl Document {
         alias: String,
         certificate: &[u8],
     ) -> Result<usize, String> {
-        let failed = |error: String| format!("Not imported: {error}.");
-        match self {
-            Self::Jks { writable, .. } => {
-                let to = entries.partition_point(|other| other.alias < alias);
-                let created = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_millis() as u64);
-                writable
-                    .insert_trusted_certificate(to, &alias, certificate, created)
-                    .map_err(|error| failed(error.to_string()))?;
-                entries.insert(
-                    to,
-                    KeystoreEntry {
-                        alias,
-                        certificate: certificate::summarize(certificate),
-                        content: Content::Certificates {
-                            kind: Kind::TrustedCertificate,
-                            certificates: vec![certificate.to_vec()],
-                        },
-                        chain_warning: None,
-                    },
-                );
-                Ok(to)
-            }
-            Self::Pkcs12(writable) => {
-                *entries = writable
-                    .insert_trusted_certificate(&alias, certificate)
-                    .map_err(|error| failed(error.to_owned()))?;
-                Ok(listed_at(entries, &alias))
-            }
-        }
+        let mut batch = self.import(entries);
+        batch.certificate(&alias, certificate)?;
+        batch.finish();
+        Ok(listed_at(entries, &alias))
     }
 
     /// Adds the PKCS #8 private key `key` with its certificate `chain` as a
@@ -300,62 +284,12 @@ impl Document {
         alias: String,
         key: &[u8],
         chain: &[Vec<u8>],
-        mut rng: OsRng,
+        rng: OsRng,
     ) -> Result<usize, String> {
-        let failed = |error: String| format!("Not imported: {error}.");
-        match self {
-            Self::Jks { writable, password } => {
-                let protected =
-                    key_protection::protect(key, password, writable.is_jceks(), &mut rng)
-                        .map_err(key_error)?;
-                rng.check()?;
-                let to = entries.partition_point(|other| other.alias < alias);
-                let created = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_millis() as u64);
-                writable
-                    .insert_private_key(to, &alias, &protected, chain, created)
-                    .map_err(|error| failed(error.to_string()))?;
-                entries.insert(
-                    to,
-                    KeystoreEntry {
-                        alias,
-                        // Like Java, a key may be stored without a chain.
-                        certificate: chain.first().and_then(|leaf| certificate::summarize(leaf)),
-                        content: Content::Certificates {
-                            kind: Kind::PrivateKey,
-                            certificates: chain.to_vec(),
-                        },
-                        chain_warning: None,
-                    },
-                );
-                Ok(to)
-            }
-            Self::Pkcs12(writable) => {
-                // The key and its certificate are paired by the
-                // certificate's digest, which must not pair two keys. A key
-                // without a certificate is paired with none.
-                if let Some(held) = chain.first().and_then(|leaf| {
-                    entries.iter().find(|entry| {
-                        entry.kind() == Kind::PrivateKey.label()
-                            && entry.certificates().first() == Some(leaf)
-                    })
-                }) {
-                    return Err(failed(format!(
-                        "the keystore already holds this key pair as '{}'",
-                        held.alias
-                    )));
-                }
-                let mut changed = writable.clone();
-                let listed = changed
-                    .insert_private_key(&alias, key, chain, &mut rng)
-                    .map_err(|error| failed(error.to_owned()))?;
-                rng.check()?;
-                *writable = changed;
-                *entries = listed;
-                Ok(listed_at(entries, &alias))
-            }
-        }
+        let mut batch = self.import(entries);
+        batch.key_pair_with_rng(&alias, key, chain, rng)?;
+        batch.finish();
+        Ok(listed_at(entries, &alias))
     }
 
     /// Adds the secret key `key` under `alias`, protected with the
@@ -375,54 +309,12 @@ impl Document {
         entries: &mut Vec<KeystoreEntry>,
         alias: String,
         key: &SecretKey,
-        mut rng: OsRng,
+        rng: OsRng,
     ) -> Result<usize, String> {
-        let failed = |error: String| format!("Not added: {error}.");
-        let created = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        match self {
-            Self::Jks { writable, password } => {
-                if !writable.is_jceks() {
-                    return Err(failed(JKS_HOLDS_NO_SECRET_KEYS.into()));
-                }
-                let sealed = secret_key::seal(key, password, &mut rng).map_err(key_error)?;
-                rng.check()?;
-                let to = entries.partition_point(|other| other.alias < alias);
-                writable
-                    .insert_secret_key(to, &alias, &sealed, created)
-                    .map_err(|error| failed(error.to_string()))?;
-                entries.insert(
-                    to,
-                    KeystoreEntry {
-                        alias,
-                        certificate: None,
-                        content: Content::Certificates {
-                            kind: Kind::SecretKey,
-                            certificates: vec![],
-                        },
-                        chain_warning: None,
-                    },
-                );
-                Ok(to)
-            }
-            Self::Pkcs12(writable) => {
-                let wrapped = secret_key::to_pkcs8(key).ok_or_else(|| {
-                    failed(format!(
-                        "PKCS12 has no name for the algorithm '{}'",
-                        key.algorithm
-                    ))
-                })?;
-                let mut changed = writable.clone();
-                let listed = changed
-                    .insert_secret_key(&alias, &wrapped, created, &mut rng)
-                    .map_err(|error| failed(error.to_owned()))?;
-                rng.check()?;
-                *writable = changed;
-                *entries = listed;
-                Ok(listed_at(entries, &alias))
-            }
-        }
+        let mut batch = self.import(entries);
+        batch.secret_key_with_rng(&alias, key, rng)?;
+        batch.finish();
+        Ok(listed_at(entries, &alias))
     }
 
     /// Replaces the certificate chain of the private key listed at `index`
@@ -919,6 +811,234 @@ impl Document {
         self.private_key_with(index, None)
             .map_err(KeyAccessError::into_message)
     }
+}
+
+/// A batch of imports into an open [`Document`]. For PKCS12 keystores,
+/// entries are added without relisting after each entry, and the listing is
+/// rebuilt once on [`finish`](Self::finish) (or drop) when any entry was
+/// added.
+pub struct Import<'a> {
+    document: &'a mut Document,
+    entries: &'a mut Vec<KeystoreEntry>,
+    dirty: bool,
+    /// `(leaf_der, alias)` of PKCS12 private keys added in this batch, so
+    /// duplicate leaf certificates are rejected before `finish` relists.
+    added_key_leaves: Vec<(Vec<u8>, String)>,
+}
+
+impl Import<'_> {
+    /// Adds `certificate` as a trusted certificate named `alias`.
+    pub fn certificate(&mut self, alias: &str, certificate: &[u8]) -> Result<(), String> {
+        let failed = |error: String| format!("Not imported: {error}.");
+        match self.document {
+            Document::Jks { writable, .. } => {
+                let to = self
+                    .entries
+                    .partition_point(|other| other.alias.as_str() < alias);
+                let created = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_millis() as u64);
+                writable
+                    .insert_trusted_certificate(to, alias, certificate, created)
+                    .map_err(|error| failed(error.to_string()))?;
+                self.entries.insert(
+                    to,
+                    KeystoreEntry {
+                        alias: alias.to_owned(),
+                        certificate: certificate::summarize(certificate),
+                        content: Content::Certificates {
+                            kind: Kind::TrustedCertificate,
+                            certificates: vec![certificate.to_vec()],
+                        },
+                        chain_warning: None,
+                    },
+                );
+                Ok(())
+            }
+            Document::Pkcs12(writable) => {
+                writable
+                    .add_trusted_certificate(alias, certificate)
+                    .map_err(|error| failed(error.to_owned()))?;
+                self.dirty = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Adds the PKCS #8 private key `key` with its certificate `chain` as a
+    /// key pair named `alias`, protected with the keystore's password.
+    pub fn key_pair(&mut self, alias: &str, key: &[u8], chain: &[Vec<u8>]) -> Result<(), String> {
+        OsRng::default().check()?;
+        self.key_pair_with_rng(alias, key, chain, OsRng::default())
+    }
+
+    fn key_pair_with_rng(
+        &mut self,
+        alias: &str,
+        key: &[u8],
+        chain: &[Vec<u8>],
+        mut rng: OsRng,
+    ) -> Result<(), String> {
+        let failed = |error: String| format!("Not imported: {error}.");
+        match self.document {
+            Document::Jks { writable, password } => {
+                let protected =
+                    key_protection::protect(key, password, writable.is_jceks(), &mut rng)
+                        .map_err(key_error)?;
+                rng.check()?;
+                let to = self
+                    .entries
+                    .partition_point(|other| other.alias.as_str() < alias);
+                let created = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_millis() as u64);
+                writable
+                    .insert_private_key(to, alias, &protected, chain, created)
+                    .map_err(|error| failed(error.to_string()))?;
+                self.entries.insert(
+                    to,
+                    KeystoreEntry {
+                        alias: alias.to_owned(),
+                        // Like Java, a key may be stored without a chain.
+                        certificate: chain.first().and_then(|leaf| certificate::summarize(leaf)),
+                        content: Content::Certificates {
+                            kind: Kind::PrivateKey,
+                            certificates: chain.to_vec(),
+                        },
+                        chain_warning: None,
+                    },
+                );
+                Ok(())
+            }
+            Document::Pkcs12(writable) => {
+                // The key and its certificate are paired by the
+                // certificate's digest, which must not pair two keys. A key
+                // without a certificate is paired with none.
+                if let Some(leaf) = chain.first()
+                    && let Some(held) =
+                        duplicate_key_pair_alias(self.entries, &self.added_key_leaves, leaf)
+                {
+                    return Err(failed(format!(
+                        "the keystore already holds this key pair as '{held}'"
+                    )));
+                }
+                let mark = writable.mark();
+                writable
+                    .add_private_key(alias, key, chain, &mut rng)
+                    .map_err(|error| failed(error.to_owned()))?;
+                if let Err(error) = rng.check() {
+                    writable.roll_back(mark);
+                    return Err(error);
+                }
+                if let Some(leaf) = chain.first() {
+                    self.added_key_leaves.push((leaf.clone(), alias.to_owned()));
+                }
+                self.dirty = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Adds the secret key `key` under `alias`, protected with the
+    /// keystore's password.
+    pub fn secret_key(&mut self, alias: &str, key: &SecretKey) -> Result<(), String> {
+        OsRng::default().check()?;
+        self.secret_key_with_rng(alias, key, OsRng::default())
+    }
+
+    fn secret_key_with_rng(
+        &mut self,
+        alias: &str,
+        key: &SecretKey,
+        mut rng: OsRng,
+    ) -> Result<(), String> {
+        let failed = |error: String| format!("Not added: {error}.");
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        match self.document {
+            Document::Jks { writable, password } => {
+                if !writable.is_jceks() {
+                    return Err(failed(JKS_HOLDS_NO_SECRET_KEYS.into()));
+                }
+                let sealed = secret_key::seal(key, password, &mut rng).map_err(key_error)?;
+                rng.check()?;
+                let to = self
+                    .entries
+                    .partition_point(|other| other.alias.as_str() < alias);
+                writable
+                    .insert_secret_key(to, alias, &sealed, created)
+                    .map_err(|error| failed(error.to_string()))?;
+                self.entries.insert(
+                    to,
+                    KeystoreEntry {
+                        alias: alias.to_owned(),
+                        certificate: None,
+                        content: Content::Certificates {
+                            kind: Kind::SecretKey,
+                            certificates: vec![],
+                        },
+                        chain_warning: None,
+                    },
+                );
+                Ok(())
+            }
+            Document::Pkcs12(writable) => {
+                let wrapped = secret_key::to_pkcs8(key).ok_or_else(|| {
+                    failed(format!(
+                        "PKCS12 has no name for the algorithm '{}'",
+                        key.algorithm
+                    ))
+                })?;
+                let mark = writable.mark();
+                writable
+                    .add_secret_key(alias, &wrapped, created, &mut rng)
+                    .map_err(|error| failed(error.to_owned()))?;
+                if let Err(error) = rng.check() {
+                    writable.roll_back(mark);
+                    return Err(error);
+                }
+                self.dirty = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Finishes the batch, rebuilding the PKCS12 entry listing once if any
+    /// entries were added.
+    pub fn finish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Import<'_> {
+    fn drop(&mut self) {
+        if self.dirty
+            && let Document::Pkcs12(writable) = self.document
+        {
+            *self.entries = writable.listing();
+        }
+    }
+}
+
+fn duplicate_key_pair_alias<'a>(
+    entries: &'a [KeystoreEntry],
+    added: &'a [(Vec<u8>, String)],
+    leaf: &[u8],
+) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|entry| {
+            entry.kind() == Kind::PrivateKey.label()
+                && entry.certificates().first().map(Vec::as_slice) == Some(leaf)
+        })
+        .map(|entry| entry.alias.as_str())
+        .or_else(|| {
+            added
+                .iter()
+                .find(|(added_leaf, _)| added_leaf.as_slice() == leaf)
+                .map(|(_, alias)| alias.as_str())
+        })
 }
 
 /// Why a private or secret key could not be recovered.
@@ -1741,5 +1861,243 @@ mod tests {
                 .to_string_lossy()
                 .as_ref()
         );
+    }
+
+    #[test]
+    fn batch_import_matches_single_entry_imports() {
+        use crate::test_support::{metadata_certificate, synthetic_pkcs8};
+
+        let ca = metadata_certificate("Root CA", "Root CA", &[1], &[]);
+        let leaf_a = metadata_certificate("Leaf A", "Root CA", &[2], &[]);
+        let leaf_b = metadata_certificate("Leaf B", "Root CA", &[3], &[]);
+        let trusted = metadata_certificate("Trusted", "Trusted", &[4], &[]);
+        let pre = metadata_certificate("Pre", "Pre", &[5], &[]);
+        let key_a = synthetic_pkcs8(b"synthetic key a");
+        let key_b = synthetic_pkcs8(b"synthetic key b");
+        let bare_1 = synthetic_pkcs8(b"synthetic bare key 1");
+        let bare_2 = synthetic_pkcs8(b"synthetic bare key 2");
+        let secret = SecretKey {
+            algorithm: "AES".into(),
+            key: Zeroizing::new(vec![0x33; 16]),
+        };
+
+        let mut single_writable = pkcs12::Writable::empty("changeit");
+        let mut single_entries = single_writable
+            .insert_trusted_certificate("pre", &pre)
+            .unwrap();
+        let mut single_doc = Document::Pkcs12(single_writable);
+        single_doc
+            .import_certificate(&mut single_entries, "trusted".into(), &trusted)
+            .unwrap();
+        single_doc
+            .import_key_pair(
+                &mut single_entries,
+                "key-a".into(),
+                &key_a,
+                &[leaf_a.clone(), ca.clone()],
+            )
+            .unwrap();
+        single_doc
+            .import_key_pair(
+                &mut single_entries,
+                "key-b".into(),
+                &key_b,
+                &[leaf_b.clone(), ca.clone()],
+            )
+            .unwrap();
+        single_doc
+            .import_key_pair(&mut single_entries, "bare-1".into(), &bare_1, &[])
+            .unwrap();
+        single_doc
+            .import_key_pair(&mut single_entries, "bare-2".into(), &bare_2, &[])
+            .unwrap();
+        single_doc
+            .import_secret_key(&mut single_entries, "secret".into(), &secret)
+            .unwrap();
+
+        let mut batch_writable = pkcs12::Writable::empty("changeit");
+        let mut batch_entries = batch_writable
+            .insert_trusted_certificate("pre", &pre)
+            .unwrap();
+        let mut batch_doc = Document::Pkcs12(batch_writable);
+        {
+            let mut batch = batch_doc.import(&mut batch_entries);
+            batch.certificate("trusted", &trusted).unwrap();
+            batch
+                .key_pair("key-a", &key_a, &[leaf_a.clone(), ca.clone()])
+                .unwrap();
+            batch
+                .key_pair("key-b", &key_b, &[leaf_b.clone(), ca.clone()])
+                .unwrap();
+            batch.key_pair("bare-1", &bare_1, &[]).unwrap();
+            batch.key_pair("bare-2", &bare_2, &[]).unwrap();
+            batch.secret_key("secret", &secret).unwrap();
+            // Listing is deferred until finish().
+            assert_eq!(batch.entries.len(), 1);
+            batch.finish();
+        }
+
+        assert_eq!(batch_entries, single_entries);
+        let batch_data = batch_doc.encode(&batch_entries).unwrap();
+        let single_data = single_doc.encode(&single_entries).unwrap();
+        let (batch_reopened, batch_reopened_doc) = Document::open(&batch_data, "changeit").unwrap();
+        let (single_reopened, single_reopened_doc) =
+            Document::open(&single_data, "changeit").unwrap();
+        assert_eq!(batch_reopened, single_reopened);
+
+        for (index, entry) in batch_reopened.iter().enumerate() {
+            if entry.kind() == Kind::PrivateKey.label() {
+                assert_eq!(
+                    *batch_reopened_doc.private_key(index).unwrap(),
+                    *single_reopened_doc.private_key(index).unwrap(),
+                    "{}",
+                    entry.alias
+                );
+            } else if entry.kind() == Kind::SecretKey.label() {
+                assert!(
+                    batch_reopened_doc.secret_key(index).unwrap()
+                        == single_reopened_doc.secret_key(index).unwrap(),
+                    "{}",
+                    entry.alias
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn batch_import_rejects_duplicate_leaf_within_batch_and_against_existing() {
+        use crate::test_support::{metadata_certificate, synthetic_pkcs8};
+
+        let ca = metadata_certificate("Root CA", "Root CA", &[1], &[]);
+        let existing_leaf = metadata_certificate("Existing", "Root CA", &[2], &[]);
+        let batch_leaf = metadata_certificate("Batch", "Root CA", &[3], &[]);
+        let existing_key = synthetic_pkcs8(b"existing synthetic key");
+        let first_key = synthetic_pkcs8(b"first synthetic key");
+        let second_key = synthetic_pkcs8(b"second synthetic key");
+        let bare_a = synthetic_pkcs8(b"bare synthetic key a");
+        let bare_b = synthetic_pkcs8(b"bare synthetic key b");
+
+        let mut writable = pkcs12::Writable::empty("changeit");
+        let mut entries = writable
+            .insert_private_key(
+                "existing",
+                &existing_key,
+                &[existing_leaf.clone(), ca.clone()],
+                &mut crate::test_support::TestRng(0),
+            )
+            .unwrap();
+        let mut doc = Document::Pkcs12(writable);
+
+        let mut batch = doc.import(&mut entries);
+        // Duplicate against a pre-existing entry.
+        let error = batch
+            .key_pair(
+                "dup-existing",
+                &second_key,
+                std::slice::from_ref(&existing_leaf),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "Not imported: the keystore already holds this key pair as 'existing'."
+        );
+        // First key with batch_leaf succeeds; second with same leaf fails.
+        batch
+            .key_pair("first", &first_key, &[batch_leaf.clone(), ca.clone()])
+            .unwrap();
+        let error = batch
+            .key_pair("second", &second_key, &[batch_leaf, ca])
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "Not imported: the keystore already holds this key pair as 'first'."
+        );
+        // Keys without certificates never collide with each other.
+        batch.key_pair("bare-a", &bare_a, &[]).unwrap();
+        batch.key_pair("bare-b", &bare_b, &[]).unwrap();
+        batch.finish();
+
+        let aliases: Vec<&str> = entries.iter().map(|entry| entry.alias.as_str()).collect();
+        assert_eq!(aliases, ["bare-a", "bare-b", "existing", "first"]);
+        let first_index = listed_at(&entries, "first");
+        assert_eq!(*doc.private_key(first_index).unwrap(), first_key);
+        let encoded = doc.encode(&entries).unwrap();
+        let (reopened, _) = Document::open(&encoded, "changeit").unwrap();
+        assert_eq!(reopened, entries);
+    }
+
+    #[test]
+    fn batch_import_mid_batch_rng_failure_rolls_back_only_failing_entry() {
+        use crate::test_support::{metadata_certificate, synthetic_pkcs8};
+
+        let ca = metadata_certificate("Root CA", "Root CA", &[1], &[]);
+        let leaf_1 = metadata_certificate("Leaf 1", "Root CA", &[2], &[]);
+        let leaf_2 = metadata_certificate("Leaf 2", "Root CA", &[3], &[]);
+        let trusted = metadata_certificate("Trusted", "Trusted", &[4], &[]);
+        let key_1 = synthetic_pkcs8(b"synthetic key 1");
+        let key_2 = synthetic_pkcs8(b"synthetic key 2");
+        let secret = SecretKey {
+            algorithm: "AES".into(),
+            key: Zeroizing::new(vec![0x55; 16]),
+        };
+
+        let mut doc = Document::Pkcs12(pkcs12::Writable::empty("changeit"));
+        let mut entries = Vec::new();
+        {
+            let mut batch = doc.import(&mut entries);
+            batch.certificate("cert-1", &trusted).unwrap();
+            batch
+                .key_pair("key-1", &key_1, &[leaf_1.clone(), ca.clone()])
+                .unwrap();
+            // Failing key_pair rolls back only itself, keeping cert-1 and key-1.
+            let error = batch
+                .key_pair_with_rng(
+                    "fail-key",
+                    &key_2,
+                    &[leaf_2.clone(), ca.clone()],
+                    OsRng { failed: true },
+                )
+                .unwrap_err();
+            assert_eq!(error, NO_RANDOMNESS);
+            // Failing secret_key rolls back only itself.
+            let error = batch
+                .secret_key_with_rng("fail-secret", &secret, OsRng { failed: true })
+                .unwrap_err();
+            assert_eq!(error, NO_RANDOMNESS);
+            batch.finish();
+        }
+
+        let aliases: Vec<&str> = entries.iter().map(|entry| entry.alias.as_str()).collect();
+        assert_eq!(aliases, ["cert-1", "key-1"]);
+        assert_eq!(
+            *doc.private_key(listed_at(&entries, "key-1")).unwrap(),
+            key_1
+        );
+        let encoded = doc.encode(&entries).unwrap();
+        let (reopened, reopened_doc) = Document::open(&encoded, "changeit").unwrap();
+        assert_eq!(reopened, entries);
+        assert_eq!(
+            *reopened_doc
+                .private_key(listed_at(&reopened, "key-1"))
+                .unwrap(),
+            key_1
+        );
+
+        // A rolled-back key's leaf is not left behind as a false duplicate.
+        let mut batch = doc.import(&mut entries);
+        let error = batch
+            .key_pair_with_rng(
+                "fail-key",
+                &key_2,
+                &[leaf_2.clone(), ca.clone()],
+                OsRng { failed: true },
+            )
+            .unwrap_err();
+        assert_eq!(error, NO_RANDOMNESS);
+        batch.key_pair("key-2", &key_2, &[leaf_2, ca]).unwrap();
+        batch.finish();
+        let aliases: Vec<&str> = entries.iter().map(|entry| entry.alias.as_str()).collect();
+        assert_eq!(aliases, ["cert-1", "key-1", "key-2"]);
+        assert!(doc.encode(&entries).is_ok());
     }
 }

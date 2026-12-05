@@ -3,6 +3,14 @@ use super::*;
 /// Why a PKCS12 keystore could not be changed or written.
 pub type WriteError = &'static str;
 
+/// A rollback point for additive bulk writes (`add_trusted_certificate`,
+/// `add_private_key`, `add_secret_key`), which only append to `bags` and
+/// extend `safes`.
+pub(crate) struct Mark {
+    bags: usize,
+    safes: Vec<Option<u32>>,
+}
+
 pub(super) const PBE_ITERATIONS: u32 = 10_000;
 pub(super) const SALT_SIZE: usize = 20;
 pub(super) const ANY_EXTENDED_KEY_USAGE: &[u64] = &[2, 5, 29, 37, 0];
@@ -47,6 +55,26 @@ impl Writable {
         let (entries, sources) = list(&self.bags).0.into_iter().unzip();
         self.sources = sources;
         entries
+    }
+
+    /// Captures the current bag count and safe list so an additive write can
+    /// be undone with [`roll_back`](Self::roll_back) without cloning the store.
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            bags: self.bags.len(),
+            safes: self.safes.clone(),
+        }
+    }
+
+    /// Restores the bag count and safe list captured by [`mark`](Self::mark).
+    pub(crate) fn roll_back(&mut self, mark: Mark) {
+        self.bags.truncate(mark.bags);
+        self.safes = mark.safes;
+    }
+
+    /// Rebuilds and returns the entry listing after bulk additions.
+    pub(crate) fn listing(&mut self) -> Vec<KeystoreEntry> {
+        self.relist()
     }
 
     /// Keeps the bags at these indices, in order.
@@ -156,6 +184,7 @@ impl Writable {
     /// Adds a certificate bag that Java reads as a trusted certificate, and
     /// returns the new listing. It joins the encrypted certificates when the
     /// store has any, and is stored as openly as the others otherwise.
+    #[cfg(test)]
     pub fn insert_trusted_certificate(
         &mut self,
         alias: &str,
@@ -380,6 +409,7 @@ impl Writable {
     /// expects, in a safe that is not encrypted again. Like Java, it gets a
     /// local key ID made of the time `created`, in milliseconds since the
     /// Unix epoch.
+    #[cfg(test)]
     pub fn insert_secret_key(
         &mut self,
         alias: &str,
