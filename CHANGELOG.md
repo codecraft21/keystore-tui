@@ -5,6 +5,11 @@ All notable changes to keystore-tui are listed here. Versions follow
 
 ## 1.2.0
 
+- Speed up large revocation list and entry detail rendering (opening, resizing,
+  fingerprint toggling, ASN.1, and PEM) by fast-pathing single-row ASCII line
+  wrapping, stopping ASN.1 dumps once the 20,000-line limit is reached, and
+  skipping ASN.1 inspection when opening PEM on certificates and revocation
+  lists.
 - Fix entry detail scrolling stopping at row 65,535 so large entries (such as
   revocation lists with tens of thousands of revoked certificates) scroll all
   the way to the end across the details, ASN.1, and PEM views.

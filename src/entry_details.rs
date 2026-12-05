@@ -167,6 +167,31 @@ struct RenderCache {
 /// is shown, and the width.
 type RowsKey = (Pane, bool, u16);
 
+/// The visual row count of a single `line` wrapped to `width`.
+/// Printable ASCII lines that fit within `width` always occupy one row,
+/// avoiding per-line Ratatui paragraph allocations and word-wrapping.
+fn line_rows(line: &Line<'_>, width: u16) -> usize {
+    let limit = usize::from(width);
+    if limit > 0 {
+        let mut len = 0usize;
+        let mut simple = true;
+        for span in &line.spans {
+            let bytes = span.content.as_bytes();
+            len = len.saturating_add(bytes.len());
+            if len > limit || !bytes.iter().all(|b| (0x20..=0x7e).contains(b)) {
+                simple = false;
+                break;
+            }
+        }
+        if simple {
+            return 1;
+        }
+    }
+    Paragraph::new(borrowed_line(line))
+        .wrap(Wrap { trim: false })
+        .line_count(width)
+}
+
 /// The first wrapped row of each line of `text` at `width`, then the total
 /// number of rows, so a frame wraps only the lines it shows.
 fn row_starts(text: &Text, width: u16) -> Vec<usize> {
@@ -174,9 +199,7 @@ fn row_starts(text: &Text, width: u16) -> Vec<usize> {
     let mut row = 0;
     starts.push(row);
     for line in &text.lines {
-        row += Paragraph::new(borrowed_line(line))
-            .wrap(Wrap { trim: false })
-            .line_count(width);
+        row += line_rows(line, width);
         starts.push(row);
     }
     starts
@@ -474,14 +497,15 @@ impl EntryDetails {
             Pane::Asn1 => return Rendered::Borrowed(&self.asn1().0),
             Pane::Pem => {
                 let text = self.cache.pem.get_or_init(|| {
-                    if self.asn1().1 {
+                    let Some((der, label, request)) = self.encoding() else {
+                        return Text::from("No certificate is stored with this entry.");
+                    };
+                    if request && self.asn1().1 {
                         Text::from(Line::from(
                             "The PEM encoding is not shown, because the request holds a challenge password or data that could not be fully inspected. Press x to export it to a file.",
                         ).yellow())
-                    } else if let Some((der, label, _)) = self.encoding() {
-                        Text::from(pem::encode(label, der))
                     } else {
-                        Text::from("No certificate is stored with this entry.")
+                        Text::from(pem::encode(label, der))
                     }
                 });
                 return Rendered::Borrowed(text);
@@ -814,9 +838,10 @@ mod tests {
         view.handle_key(KeyCode::Char('p'));
         let first = view.text(0).lines[0].spans[0].content.as_ptr();
         assert_eq!(first, view.text(1).lines[0].spans[0].content.as_ptr());
-        let dump = view.cache.asn1.get().unwrap().0.lines.as_ptr();
+        assert!(view.cache.asn1.get().is_none());
         view.handle_key(KeyCode::Char('a'));
-        assert_eq!(dump, view.text(0).lines.as_ptr());
+        let dump = view.text(0).lines.as_ptr();
+        assert_eq!(dump, view.cache.asn1.get().unwrap().0.lines.as_ptr());
         draw(&mut view, 80, 24);
         draw(&mut view, 120, 40);
         assert_eq!(dump, view.text(0).lines.as_ptr());
@@ -872,6 +897,92 @@ mod tests {
             }
         }
         assert_eq!(shown_lines(&[0], 0, 5), (0..0, 0));
+    }
+
+    #[test]
+    fn line_rows_matches_paragraph_line_count_across_edge_cases() {
+        let cases: Vec<(&str, Line<'static>)> = vec![
+            ("empty default", Line::default()),
+            ("empty string", Line::from("")),
+            (
+                "empty spans",
+                Line::from(vec![Span::raw(""), Span::raw("")]),
+            ),
+            (
+                "empty and non-empty spans",
+                Line::from(vec![Span::raw(""), Span::raw("abc"), Span::raw("")]),
+            ),
+            (
+                "multi styled centered spans",
+                Line::from(vec!["red ".red(), "blue".blue(), "!".bold()]).centered(),
+            ),
+            ("single space", Line::from(" ")),
+            ("space-only", Line::from("      ")),
+            ("leading spaces", Line::from("   abc")),
+            ("trailing spaces", Line::from("abc   ")),
+            ("leading and trailing spaces", Line::from("  a b  ")),
+            (
+                "multi-span spaces",
+                Line::from(vec!["  ".into(), "  ".into()]),
+            ),
+            ("printable ASCII boundary", Line::from(" !~")),
+            ("non-ASCII CJK", Line::from("界界界")),
+            ("mixed ASCII and CJK", Line::from("ab界cd")),
+            ("accented UTF-8", Line::from("café")),
+            ("combining mark", Line::from("e\u{0301}x")),
+            ("tab", Line::from("a\tb")),
+            ("leading tab", Line::from("\tabc")),
+            ("DEL byte", Line::from("a\x7fb")),
+            ("control ESC", Line::from("a\x1b[31mb")),
+            ("embedded newline", Line::from("a\nb")),
+        ];
+
+        for (name, line) in cases {
+            let byte_len: usize = line.spans.iter().map(|s| s.content.len()).sum();
+            let max_w = u16::try_from(byte_len + 2).unwrap();
+            for w in 0..=max_w {
+                let expected = Paragraph::new(borrowed_line(&line))
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                assert_eq!(
+                    line_rows(&line, w),
+                    expected,
+                    "case {name:?} at width {w} (len {byte_len})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pem_pane_skips_asn1_for_certificates_and_crls() {
+        use crate::test_support::{ed25519_certificate, ed25519_crl};
+
+        let cert = ed25519_certificate("leaf", "root", 3, 1);
+        let cert_entry = entry(vec![cert.clone()]);
+        let mut cert_view = EntryDetails::new(&cert_entry, Path::new(""));
+        cert_view.handle_key(KeyCode::Char('p'));
+        let screen = draw(&mut cert_view, 100, 30);
+        assert!(screen.contains("-----BEGIN CERTIFICATE-----"));
+        assert_eq!(
+            cert_view.text(0).to_string(),
+            pem::encode("CERTIFICATE", &cert).trim_end()
+        );
+        assert!(cert_view.cache.asn1.get().is_none());
+
+        let crl = ed25519_crl();
+        let crl_entry = KeystoreEntry {
+            content: Content::Crl(crl.clone()),
+            ..entry(vec![])
+        };
+        let mut crl_view = EntryDetails::new(&crl_entry, Path::new(""));
+        crl_view.handle_key(KeyCode::Char('p'));
+        let screen = draw(&mut crl_view, 100, 30);
+        assert!(screen.contains("-----BEGIN X509 CRL-----"));
+        assert_eq!(
+            crl_view.text(0).to_string(),
+            pem::encode("X509 CRL", &crl).trim_end()
+        );
+        assert!(crl_view.cache.asn1.get().is_none());
     }
 
     #[test]
