@@ -930,3 +930,88 @@ fn legacy_openssl_pem_export_and_import() {
     press(&mut app, KeyCode::Enter);
     assert!(screen(&mut app, 120, 24).contains("Imported key pair as 'rsa-leaf'."));
 }
+
+#[test]
+fn partial_bulk_copy_into_pkcs12_relists_before_refreshing_visible_on_error() {
+    use crate::test_support::{TestRng, metadata_certificate, synthetic_pkcs8};
+
+    let directory = TestDirectory::new();
+    let mut rng = TestRng(11);
+    let ca = metadata_certificate("Root CA", "Root CA", &[1], &[]);
+    let leaf = metadata_certificate("Leaf", "Root CA", &[2], &[]);
+    let trusted = metadata_certificate("Trusted", "Trusted", &[3], &[]);
+    let after = metadata_certificate("After", "After", &[4], &[]);
+    let existing = metadata_certificate("Existing", "Existing", &[5], &[]);
+    let key_1 = synthetic_pkcs8(b"synthetic key one");
+    let key_2 = synthetic_pkcs8(b"synthetic key two");
+
+    // Source JKS holds two private keys sharing the same leaf certificate;
+    // JKS allows this, while PKCS12 rejects the duplicate leaf on the 3rd entry.
+    let mut source = keystore::Writable::empty(false);
+    let protected_1 = key_protection::protect(&key_1, "srcpass", false, &mut rng).unwrap();
+    let protected_2 = key_protection::protect(&key_2, "srcpass", false, &mut rng).unwrap();
+    source
+        .insert_trusted_certificate(0, "a-cert", &trusted, 1)
+        .unwrap();
+    source
+        .insert_private_key(1, "b-first", &protected_1, &[leaf.clone(), ca.clone()], 2)
+        .unwrap();
+    source
+        .insert_private_key(2, "c-duplicate", &protected_2, &[leaf, ca], 3)
+        .unwrap();
+    source
+        .insert_trusted_certificate(3, "d-after", &after, 4)
+        .unwrap();
+    fs::write(
+        directory.path().join("source.jks"),
+        source.encode("srcpass"),
+    )
+    .unwrap();
+
+    // Destination PKCS12 starts with one pre-existing entry.
+    let mut dest = pkcs12::Writable::empty("changeit");
+    dest.insert_trusted_certificate("z-existing", &existing)
+        .unwrap();
+    let dest_path = directory.path().join("dest.p12");
+    fs::write(&dest_path, dest.encode(&mut rng).unwrap()).unwrap();
+
+    let mut app = App::default();
+    app.open_file(dest_path.clone());
+    type_password(&mut app, "changeit");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(shown_aliases(&app), ["z-existing"]);
+
+    import(&mut app, "source");
+    type_password(&mut app, "srcpass");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Enter);
+
+    assert!(app.modified);
+    assert_eq!(
+        app.message,
+        Some((
+            "Imported 2 entries from 'source.jks'. 'c-duplicate' failed: Not imported: the keystore already holds this key pair as 'b-first'.".into(),
+            true
+        ))
+    );
+    let entry_aliases: Vec<&str> = app
+        .entries
+        .iter()
+        .map(|entry| entry.alias.as_str())
+        .collect();
+    assert_eq!(entry_aliases, ["a-cert", "b-first", "z-existing"]);
+    assert_eq!(app.visible, [0, 1, 2]);
+    assert_eq!(shown_aliases(&app), ["a-cert", "b-first", "z-existing"]);
+
+    // Saving persists the two copied entries cleanly and recovers the first key.
+    press(&mut app, KeyCode::Char('w'));
+    assert!(!app.modified, "{:?}", app.message);
+    assert_eq!(app.entries, pkcs12_entries(&dest_path, "changeit"));
+    let (_, saved) = pkcs12::parse(&fs::read(&dest_path).unwrap())
+        .unwrap()
+        .open("changeit")
+        .ok()
+        .unwrap();
+    assert_eq!(saved.unwrap().private_key(1).unwrap().as_slice(), key_1);
+}

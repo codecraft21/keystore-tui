@@ -32,6 +32,9 @@ All notable changes to keystore-tui are listed here. Versions follow
   with the leaf first. Public keys, requests, and revocation lists are refused
   under these names, and an export with nothing to save is refused instead of
   creating an empty file.
+- Batch bulk copies into PKCS12 keystores so entry relisting runs once per
+  copy instead of once per entry, and use lightweight rollback checkpoints
+  instead of cloning the keystore on PKCS12 key imports.
 
 ## 1.1.1
 
