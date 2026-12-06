@@ -11,7 +11,7 @@ expected of a keystore manager, using
 [KeyStore Explorer](https://github.com/kaikramer/keystore-explorer) as the
 reference. The tiers are ordered by importance, and each tier builds on the
 ones before it. All items in the 1.1 scope below are implemented; further
-format support and enhancements are planned for 1.2.
+format support and enhancements follow in 1.2.
 
 Rules for every write feature:
 
@@ -83,8 +83,9 @@ Done: all four items.
 
 ## Release 1.2
 
-Planned extensions to the completed 1.1 scope. The write rules above apply
-here too.
+Extensions to the 1.1 scope. The write rules above apply here too. All items in
+the 1.2 scope below are implemented; online checks and backup options are
+planned for 2.0.
 
 1. **Legacy OpenSSL PEM** (done): import keys encrypted in OpenSSL's older PEM
    format, and export `RSA PRIVATE KEY` and `EC PRIVATE KEY` PEM files,
