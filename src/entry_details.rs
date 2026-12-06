@@ -449,7 +449,7 @@ impl EntryDetails {
             }
         };
         if let View::Chain(chain) = &mut self.view {
-            let label = path.display().to_string();
+            let label = crate::key_import::name(&path);
             chain.set_crl(Some(LoadedCrl { path, der, list }));
             self.invalidate_diagnostics_cache();
             self.scroll = 0;
@@ -2290,6 +2290,51 @@ mod tests {
         assert!(unreadable_text.contains("Revocation: UNKNOWN (cannot decode certificate)."));
         assert!(
             unreadable_text.contains("Revocation: UNKNOWN (this certificate is the CRL issuer).")
+        );
+    }
+
+    #[test]
+    fn chain_diagnostics_revocation_summary_stays_visible_at_80x24_with_long_paths() {
+        use crate::test_support::{TestDirectory, ed25519_certificate, ed25519_crl};
+        use ratatui::crossterm::event::KeyModifiers;
+
+        let dir = TestDirectory::new();
+        let nested = dir
+            .path()
+            .join("private/var/folders/xx/0123456789abcdef0123456789abcdef/T/revocation-lists");
+        std::fs::create_dir_all(&nested).unwrap();
+        let store_path = nested.join("chain.pem");
+        let crl_name = "intermediate-ca-2026.crl";
+        let crl_path = nested.join(crl_name);
+        std::fs::write(&crl_path, ed25519_crl()).unwrap();
+
+        // Three-certificate chain maximizes the hierarchy pane height at 80x24.
+        let root = ed25519_certificate("root", "root", 1, 1);
+        let ca = ed25519_certificate("ca", "root", 9, 1);
+        let leaf = ed25519_certificate("leaf", "ca", 0x0f, 9);
+        let mut view = EntryDetails::new(&entry(vec![leaf, ca, root]), &store_path);
+
+        view.handle_key(KeyCode::Char('d'));
+        view.handle_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        for ch in crl_name.chars() {
+            view.handle_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        view.handle_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!view.capturing_input());
+        assert_eq!(
+            view.message,
+            Some((format!("Checked chain against CRL '{crl_name}'."), false))
+        );
+
+        let compact_screen = draw(&mut view, 80, 24);
+        assert!(
+            compact_screen.contains("Revocation summary: 1 certificate REVOKED"),
+            "revocation summary must be visible at 80x24 without scrolling:\n{compact_screen}"
+        );
+        assert!(
+            view.text(0)
+                .to_string()
+                .contains(&format!("[CRL] File: {}", crl_path.display()))
         );
     }
 }

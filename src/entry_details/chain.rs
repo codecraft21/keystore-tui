@@ -100,7 +100,7 @@ impl ChainView {
     pub(super) fn diagnostics(&self, now: i64) -> Text<'static> {
         use crate::certificate::diagnostics::{self, Status};
         let revocation_note = if self.crl.is_some() {
-            "Trust: not checked. Revocation: offline check against chosen CRL only (not full validation)."
+            "Trust: not checked. Revocation: offline check against chosen CRL only."
         } else {
             "Trust: not checked. Revocation: not checked."
         };
@@ -108,12 +108,8 @@ impl ChainView {
             Line::from("Offline checks of the stored chain (leaf first)."),
             Line::from(revocation_note),
             Line::from(
-                "Not full path validation: name constraints, policies, purpose and hostname are not checked.",
+                "Not full path validation: name constraints, policies, purpose, hostname and authority issuer/serial are not checked; key identifiers compare AKI/SKI only. No certificates are fetched; no system trust store is used.",
             ),
-            Line::from(
-                "Authority issuer/serial fields are not checked; key identifiers compare AKI/SKI only.",
-            ),
-            Line::from("No certificates are fetched; no system trust store is used."),
             Line::from(""),
         ];
         let push_finding = |lines: &mut Vec<Line<'static>>, finding: diagnostics::Finding| {
