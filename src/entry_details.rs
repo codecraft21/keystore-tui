@@ -2299,14 +2299,23 @@ mod tests {
         use ratatui::crossterm::event::KeyModifiers;
 
         let dir = TestDirectory::new();
-        let nested = dir
-            .path()
-            .join("private/var/folders/xx/0123456789abcdef0123456789abcdef/T/revocation-lists");
+        let nested = [
+            "private",
+            "var",
+            "folders",
+            "xx",
+            "0123456789abcdef0123456789abcdef",
+            "T",
+            "revocation-lists",
+        ]
+        .iter()
+        .fold(dir.path().to_path_buf(), |path, segment| path.join(segment));
         std::fs::create_dir_all(&nested).unwrap();
         let store_path = nested.join("chain.pem");
         let crl_name = "intermediate-ca-2026.crl";
         let crl_path = nested.join(crl_name);
         std::fs::write(&crl_path, ed25519_crl()).unwrap();
+        let expected_crl_path = crate::canonical_path::canonicalize(&crl_path).unwrap();
 
         // Three-certificate chain maximizes the hierarchy pane height at 80x24.
         let root = ed25519_certificate("root", "root", 1, 1);
@@ -2331,10 +2340,11 @@ mod tests {
             compact_screen.contains("Revocation summary: 1 certificate REVOKED"),
             "revocation summary must be visible at 80x24 without scrolling:\n{compact_screen}"
         );
+        let diagnostics_text = view.text(0).to_string();
         assert!(
-            view.text(0)
-                .to_string()
-                .contains(&format!("[CRL] File: {}", crl_path.display()))
+            diagnostics_text.contains(&format!("[CRL] File: {}", expected_crl_path.display())),
+            "expected diagnostics to show full CRL path '{}':\n{diagnostics_text}",
+            expected_crl_path.display()
         );
     }
 }
