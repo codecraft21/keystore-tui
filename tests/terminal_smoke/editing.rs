@@ -802,7 +802,7 @@ fn sign_revocation_list_read_it_back_and_quit_restores_terminal() {
     app.send(b"\x15ca.pem\r");
     app.expect(&["Saved certificate to"]);
     app.send(b"\x1b");
-    app.expect(&["ca", "Private key"]);
+    app.expect(&["2 entries | Sort: alias", "ca", "Private key", "S Sign"]);
 
     app.send(b"S");
     app.expect(&["Sign with 'ca':", "l Revocation list"]);

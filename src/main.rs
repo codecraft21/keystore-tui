@@ -717,7 +717,7 @@ impl App {
         }
         match self.modal.as_deref() {
             None | Some(Modal::Generation(_)) => false,
-            Some(Modal::EntryDetails(details)) => details.exporting(),
+            Some(Modal::EntryDetails(details)) => details.capturing_input(),
             Some(_) => true,
         }
     }

@@ -100,7 +100,7 @@ The items below check revocation offline, against files the user supplies.
 They need no network access, and they lead up to the online checks planned
 for release 2.0.
 
-5. **Check a chain against a revocation list file:** in the chain
+5. **Check a chain against a revocation list file** (done): in the chain
    diagnostics, choose a CRL file and see, for each certificate the list's
    issuer issued, whether its serial number is revoked, with the revocation
    time and reason. The check uses only a list whose signature verifies with

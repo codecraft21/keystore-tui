@@ -1,3 +1,4 @@
+pub mod crl_check;
 pub mod details;
 pub mod diagnostics;
 pub mod extensions;

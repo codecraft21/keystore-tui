@@ -341,6 +341,7 @@ explain the result below the signature algorithm.
 | `Up` / `Down` or `k` / `j` | Select a certificate or scroll the focused details |
 | `PageUp` / `PageDown`, `Home` / `End` | Scroll details by a page or to the start / end |
 | `d` | Toggle whole-chain diagnostics / certificate details |
+| `l` / `L` | In chain diagnostics: choose a local CRL file to check / clear the loaded CRL |
 | `a` | Toggle the selected certificate's ASN.1 structure / details |
 | `p` | Toggle the selected certificate's PEM encoding / details |
 | `f` | Toggle SHA-256 / SHA-1 fingerprints; kept while switching certificates |
@@ -370,7 +371,15 @@ malformed, duplicate, or unsupported data is reported explicitly. Existing chain
 construction warnings are included.
 
 These are diagnostics of the stored path, not full certificate validation.
-Trust and revocation remain unchecked. No issuers are downloaded and no system
+Trust remains unchecked, and revocation is unchecked unless you choose a local
+CRL file with `l` (press `L` to clear it). Choosing a CRL checks it offline:
+its signature must verify with a matching issuer certificate in the stored chain
+before any serial numbers are checked. When verified, the report shows CRL
+freshness (including when the list is past its Next Update), issuer `cRLSign`
+Key Usage, AKI/SKI agreement, any CRL scope or critical-extension caveats (such
+as Delta CRLs or Issuing Distribution Point restrictions), and for each
+certificate issued by that issuer whether its serial number is revoked, with the
+revocation time and reason. No issuers or CRLs are downloaded and no system
 trust store is used. Name constraints, certificate policies, intended purpose,
 hostnames, and authority issuer/serial matching are not evaluated by this view.
 A passing check does not establish that a certificate is trusted or usable.

@@ -6,6 +6,7 @@ use super::{details::Details, extensions::printable, signature::Signature};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Info,
+    Crl,
     Pass,
     Problem,
     Unknown,
@@ -24,27 +25,29 @@ fn add(out: &mut Vec<Finding>, status: Status, message: impl Into<String>) {
 }
 
 /// Missing is distinct from malformed or duplicate. Never interpret display text.
-fn extension<'a>(info: &'a Details, oid: &[u64]) -> Result<Option<&'a [u8]>, ()> {
-    let mut found = info
-        .extensions
+pub(super) fn extension<'a>(
+    extensions: &'a [super::extensions::Extension],
+    oid: &[u64],
+) -> Result<Option<&'a [u8]>, ()> {
+    let mut found = extensions
         .iter()
         .filter(|e| e.oid.as_ref().is_some_and(|id| id.matches(oid)));
     let value = found.next().map(|e| e.value.as_slice());
-    if found.next().is_some() || info.extensions.iter().any(|e| e.oid.is_none()) {
+    if found.next().is_some() || extensions.iter().any(|e| e.oid.is_none()) {
         Err(())
     } else {
         Ok(value)
     }
 }
 
-fn sequence(value: &[u8]) -> Result<Reader<'_>, ()> {
+pub(super) fn sequence(value: &[u8]) -> Result<Reader<'_>, ()> {
     let mut reader = Reader::new(value);
     let result = reader.read_sequence().map_err(|_| ())?;
     reader.expect_end().map_err(|_| ())?;
     Ok(result)
 }
 
-fn constraints(value: &[u8]) -> Result<(bool, Option<i64>), ()> {
+pub(super) fn constraints(value: &[u8]) -> Result<(bool, Option<i64>), ()> {
     let mut reader = sequence(value)?;
     let ca = if !reader.is_empty() && reader.peek_tag().map_err(|_| ())? == der::BOOLEAN {
         reader.read_boolean().map_err(|_| ())?
@@ -63,7 +66,8 @@ fn constraints(value: &[u8]) -> Result<(bool, Option<i64>), ()> {
     Ok((ca, length))
 }
 
-fn signing_usage(value: &[u8]) -> Result<bool, ()> {
+/// Whether bit `bit` (MSB-first, as in X.509 Key Usage) is asserted in a BIT STRING extension.
+pub(super) fn key_usage_bit(value: &[u8], bit: usize) -> Result<bool, ()> {
     let mut reader = Reader::new(value);
     let (unused, bits) = reader.read_bit_string().map_err(|_| ())?;
     reader.expect_end().map_err(|_| ())?;
@@ -75,11 +79,15 @@ fn signing_usage(value: &[u8]) -> Result<bool, ()> {
         .checked_mul(8)
         .and_then(|total| total.checked_sub(usize::from(unused)))
         .ok_or(())?;
-    // keyCertSign is bit 5 (0x04 in byte 0), which requires at least 6 bits.
-    Ok(bit_count > 5 && bits[0] & 4 != 0)
+    Ok(bit_count > bit && (bits[bit / 8] & (0x80 >> (bit % 8))) != 0)
 }
 
-fn key_id(value: &[u8], authority: bool) -> Result<Option<&[u8]>, ()> {
+fn signing_usage(value: &[u8]) -> Result<bool, ()> {
+    // keyCertSign is bit 5 (0x04 in byte 0), which requires at least 6 bits.
+    key_usage_bit(value, 5)
+}
+
+pub(super) fn key_id(value: &[u8], authority: bool) -> Result<Option<&[u8]>, ()> {
     if !authority {
         let mut reader = Reader::new(value);
         let id = reader.read_octet_string().map_err(|_| ())?;
@@ -111,9 +119,9 @@ fn key_id(value: &[u8], authority: bool) -> Result<Option<&[u8]>, ()> {
     Ok(id)
 }
 
-fn identifier(info: &Details, authority: bool) -> Result<Option<&[u8]>, ()> {
+pub(super) fn identifier(info: &Details, authority: bool) -> Result<Option<&[u8]>, ()> {
     extension(
-        info,
+        &info.extensions,
         if authority {
             &[2, 5, 29, 35]
         } else {
@@ -234,7 +242,9 @@ pub fn check(
         // Only certificates acting as issuers need CA constraints. The target
         // (index 0) is excluded from pathLen, as are self-issued intermediates.
         if index > 0 {
-            match extension(info, &[2, 5, 29, 19]).and_then(|v| v.map(constraints).transpose()) {
+            match extension(&info.extensions, &[2, 5, 29, 19])
+                .and_then(|v| v.map(constraints).transpose())
+            {
                 Ok(Some((true, limit))) => {
                     add(&mut out, Pass, "Basic Constraints: issuer is a CA.");
                     if let Some(limit) = limit {
@@ -275,7 +285,9 @@ pub fn check(
                     "Basic Constraints: malformed or duplicate extension.",
                 ),
             }
-            match extension(info, &[2, 5, 29, 15]).and_then(|v| v.map(signing_usage).transpose()) {
+            match extension(&info.extensions, &[2, 5, 29, 15])
+                .and_then(|v| v.map(signing_usage).transpose())
+            {
                 Ok(Some(true)) => add(&mut out, Pass, "Key Usage: certificate signing permitted."),
                 Ok(Some(false)) => add(
                     &mut out,
