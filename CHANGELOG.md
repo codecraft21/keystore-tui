@@ -5,6 +5,12 @@ All notable changes to keystore-tui are listed here. Versions follow
 
 ## 1.2.0
 
+- Show an explicit per-certificate revocation status (`REVOKED`, `NOT REVOKED`,
+  or `UNKNOWN`) for every certificate in offline chain diagnostics, including
+  `UNKNOWN` when no CRL is supplied, the certificate is the CRL issuer or was
+  issued by a different issuer, or CRL signature/scope applicability cannot be
+  established, while preserving the trust disclaimer, CRL freshness warnings,
+  and revocation date/reason details.
 - Check a stored certificate chain offline against a local CRL file in chain
   diagnostics (`l` to choose a PEM or DER CRL, `L` to clear): verifies the CRL
   signature against a matching issuer certificate in the stored chain before

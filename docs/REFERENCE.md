@@ -363,26 +363,35 @@ The pane takes keyboard focus; use arrows, `PageUp` / `PageDown`, or `Home` /
 `End` to scroll. `Esc` returns to the entry list, as usual.
 
 Each certificate has separate green `PASS`, red `PROBLEM`, and yellow `UNKNOWN`
-results for its validity period and signature. Adjacent certificates are checked
-for issuer-name and AKI/SKI agreement. Certificates acting as issuers are checked
-for CA Basic Constraints, certificate-signing Key Usage when present, and path
-length limits (excluding the target and self-issued intermediates). Missing,
-malformed, duplicate, or unsupported data is reported explicitly. Existing chain
+results for its validity period, signature, and revocation status (`NOT REVOKED`,
+`REVOKED`, or `UNKNOWN`). Adjacent certificates are checked for issuer-name and
+AKI/SKI agreement. Certificates acting as issuers are checked for CA Basic
+Constraints, certificate-signing Key Usage when present, and path length limits
+(excluding the target and self-issued intermediates). Missing, malformed,
+duplicate, or unsupported data is reported explicitly. Existing chain
 construction warnings are included.
 
 These are diagnostics of the stored path, not full certificate validation.
-Trust remains unchecked, and revocation is unchecked unless you choose a local
-CRL file with `l` (press `L` to clear it). Choosing a CRL checks it offline:
-its signature must verify with a matching issuer certificate in the stored chain
-before any serial numbers are checked. When verified, the report shows CRL
-freshness (including when the list is past its Next Update), issuer `cRLSign`
-Key Usage, AKI/SKI agreement, any CRL scope or critical-extension caveats (such
-as Delta CRLs or Issuing Distribution Point restrictions), and for each
-certificate issued by that issuer whether its serial number is revoked, with the
-revocation time and reason. No issuers or CRLs are downloaded and no system
-trust store is used. Name constraints, certificate policies, intended purpose,
-hostnames, and authority issuer/serial matching are not evaluated by this view.
-A passing check does not establish that a certificate is trusted or usable.
+Trust remains unchecked, and revocation is unchecked (each certificate shows
+`UNKNOWN`) unless you choose a local CRL file with `l` (press `L` to clear it).
+Choosing a CRL checks it offline: its signature must verify with a matching
+issuer certificate in the stored chain before any serial numbers are checked.
+When verified, the report shows CRL freshness (including when the list is past
+its Next Update), issuer `cRLSign` Key Usage, AKI/SKI agreement, and any CRL
+scope or critical-extension caveats (such as Delta CRLs or Issuing Distribution
+Point restrictions), along with an early summary if any certificate is revoked.
+Each certificate then shows `REVOKED` (with revocation time and reason),
+`NOT REVOKED`, or `UNKNOWN`. A listed serial on a verified, in-scope CRL still
+shows `REVOKED` even when freshness caveats apply (such as an out-of-date CRL);
+freshness, `cRLSign`, AKI/SKI, or scope caveats prevent a definitive
+`NOT REVOKED` for unlisted certificates, which report `UNKNOWN` instead (as do
+the CRL issuer itself, certificates issued by a different issuer, certificates
+outside the CRL's scope, or any certificate when the list's signature cannot be
+verified). No issuers or CRLs are downloaded
+and no system trust store is used. Name constraints, certificate policies,
+intended purpose, hostnames, and authority issuer/serial matching are not
+evaluated by this view. A passing check does not establish that a certificate is
+trusted or usable.
 
 ## ASN.1 and PEM views
 

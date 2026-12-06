@@ -126,20 +126,29 @@ impl ChainView {
             };
             lines.push(Line::from(format!("[{tag}] {}", finding.message)).fg(color));
         };
-        if let Some(crl) = &self.crl {
-            for finding in crl_check::check(
+        let revocation = if let Some(crl) = &self.crl {
+            let report = crl_check::check(
                 &self.certificates,
                 &self.metadata,
                 &self.signatures,
                 crl,
                 now,
-            ) {
+            );
+            for finding in report.crl_findings {
                 push_finding(&mut lines, finding);
             }
             lines.push(Line::from(""));
-        }
-        for finding in diagnostics::check(&self.metadata, &self.signatures, self.chain_warning, now)
-        {
+            Some(report.per_certificate)
+        } else {
+            None
+        };
+        for finding in diagnostics::check(
+            &self.metadata,
+            &self.signatures,
+            revocation.as_deref(),
+            self.chain_warning,
+            now,
+        ) {
             push_finding(&mut lines, finding);
         }
         Text::from(lines)

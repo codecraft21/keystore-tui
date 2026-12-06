@@ -106,7 +106,7 @@ for release 2.0.
    time and reason. The check uses only a list whose signature verifies with
    the issuer's key (item 4), and it reports when the list is out of date
    (past its Next Update).
-6. **Revocation status in the chain diagnostics:** each certificate shows
+6. **Revocation status in the chain diagnostics** (done): each certificate shows
    REVOKED, NOT REVOKED, or UNKNOWN (no list given, the issuer doesn't match,
    or the list's signature can't be checked). The report still says that
    trust is not checked.

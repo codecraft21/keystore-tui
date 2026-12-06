@@ -18,6 +18,7 @@ fn chain_diagnostics_navigation() {
         "Chain diagnostics",
         "Trust: not checked",
         "Revocation: not checked",
+        "Revocation: UNKNOWN (no revocation list supplied).",
         "Path: '",
     ]);
     app.resize(60, 24);
@@ -80,6 +81,14 @@ fn chain_diagnostics_local_crl_check() {
     app.send(b"\x15ca.crl\r");
     app.expect(&["Signed a revocation list of 1 certificate with 'ca'"]);
 
+    // Sign a clean CRL with no revoked serials so we can also verify NOT REVOKED.
+    app.send(b"Sl");
+    app.expect(&["Revocation list signed by 'ca'"]);
+    app.send(b"\r");
+    app.expect(&["Save revocation list as:"]);
+    app.send(b"\x15clean.crl\r");
+    app.expect(&["Signed a revocation list of 0 certificates with 'ca'"]);
+
     // Sign an out-of-date CRL (This Update / Next Update in the past).
     app.send(b"Sl");
     app.expect(&["Revocation list signed by 'ca'"]);
@@ -103,6 +112,7 @@ fn chain_diagnostics_local_crl_check() {
         "Chain diagnostics",
         "l Check CRL",
         "Revocation: not checked.",
+        "Revocation: UNKNOWN (no revocation list supplied).",
     ]);
     app.send(b"l");
     app.expect(&["Choose revocation list (CRL)"]);
@@ -110,25 +120,53 @@ fn chain_diagnostics_local_crl_check() {
     app.expect(&[
         "Trust: not checked.",
         "CRL signature: verified with the public key of Certificate 2 (CN=smoke ca)",
+        "Revocation summary: 1 certificate REVOKED (Certificate 1 (CN=leaf.smoke),",
+        "0x01A4).",
         "CRL freshness: current",
-        "serial 0x01A4: REVOKED on",
-        "reason: keyCompromise",
         "l/L Check/Clear CRL",
         "x Export certificate",
     ]);
+    app.send(b"\x1b[F");
+    app.expect(&[
+        "Revocation: REVOKED (serial 0x01A4) on",
+        "reason: keyCompromise",
+        "Revocation: UNKNOWN (this certificate is the CRL issuer).",
+    ]);
 
-    // Switch to the stale CRL and confirm it reports out of date (past Next Update).
+    // Switch to the clean CRL and confirm NOT REVOKED for leaf and UNKNOWN for CA.
+    app.send(b"l");
+    app.expect(&["Choose revocation list (CRL)"]);
+    app.send(b"clean.crl\r");
+    app.expect(&["CRL freshness: current"]);
+    app.send(b"\x1b[F");
+    app.expect(&[
+        "Revocation: NOT REVOKED (serial 0x01A4 not listed in this CRL).",
+        "Revocation: UNKNOWN (this certificate is the CRL issuer).",
+    ]);
+
+    // Switch to the stale CRL and confirm it reports out of date (past Next Update)
+    // and keeps the revoked summary visible near the top of the report.
     app.send(b"l");
     app.expect(&["Choose revocation list (CRL)"]);
     app.send(b"stale.crl\r");
     app.expect(&[
+        "Revocation summary: 1 certificate REVOKED (Certificate 1 (CN=leaf.smoke),",
+        "0x01A4).",
         "out of date (past Next Update 2020-01-31 00:00:00 UTC)",
+    ]);
+    app.send(b"\x1b[F");
+    app.expect(&[
+        "Revocation: REVOKED (serial 0x01A4) on",
         "reason: superseded",
     ]);
 
     // Clear the CRL check with `L`.
     app.send(b"L");
-    app.expect(&["Revocation: not checked.", "Cleared revocation list check."]);
+    app.expect(&[
+        "Revocation: not checked.",
+        "Revocation: UNKNOWN (no revocation list supplied).",
+        "Cleared revocation list check.",
+    ]);
 
     app.send(b"\x03");
     app.assert_restored();
