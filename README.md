@@ -67,8 +67,10 @@ See the [usage reference](docs/REFERENCE.md) for the complete guide.
 
 ## Limitations
 
-- Certificate checks run offline. They don’t establish whether a certificate
-  is trusted or has been revoked.
+- Certificate checks run offline and don’t establish whether a certificate is
+  trusted. Revocation isn’t checked automatically, though chain diagnostics can
+  optionally check against a local CRL file you supply (still offline and
+  without establishing trust).
 - Saved PKCS12 files may not work with older Java versions.
 - Some PKCS12 protection formats, including PBMAC1, aren’t supported.
 - Built-in clipboard actions aren’t available.

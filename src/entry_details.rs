@@ -25,16 +25,18 @@ use ratatui::{
 use crown::asn1::pem;
 
 use crate::{
-    asn1_dump,
+    MAX_KEYSTORE_SIZE, asn1_dump,
     certificate::{
         Summary,
+        crl_check::LoadedCrl,
         details::fingerprint,
         extensions::Extension,
         signature::{Signature, subject_public_key_info},
     },
     export::{self, ExportPrompt, Outcome, Scope},
+    file_picker::FilePicker,
     keystore::{Content, KeystoreEntry},
-    path_bar,
+    path_bar, read_limited, revocation_list,
 };
 use chain::ChainView;
 use crl::CrlView;
@@ -281,7 +283,9 @@ pub struct EntryDetails {
     /// relative export names resolved, in its directory.
     path: PathBuf,
     export: Option<ExportPrompt>,
-    /// The last export result, and whether it failed.
+    /// Local CRL file picker, opened from chain diagnostics with `l`.
+    crl_picker: Option<FilePicker>,
+    /// The last export or CRL-loading result, and whether it failed.
     message: Option<(String, bool)>,
 }
 
@@ -315,6 +319,7 @@ impl EntryDetails {
             max_scroll: 0,
             path: path.to_path_buf(),
             export: None,
+            crl_picker: None,
             message: None,
         };
         details.hierarchy.select(details.rows().checked_sub(1));
@@ -322,12 +327,30 @@ impl EntryDetails {
     }
 
     /// Whether keys are typed into an export file name instead of acting as shortcuts.
+    #[cfg(test)]
     pub fn exporting(&self) -> bool {
         self.export.is_some()
     }
 
+    /// Whether keys are captured by a prompt or overlay (export prompt or CRL file picker)
+    /// instead of acting as detail-view or quit shortcuts.
+    pub fn capturing_input(&self) -> bool {
+        self.export.is_some() || self.crl_picker.is_some()
+    }
+
     /// Handles a key press; returns `true` when the view should close.
     pub fn handle_event(&mut self, key: KeyEvent) -> bool {
+        if let Some(picker) = &mut self.crl_picker {
+            if key.code == KeyCode::Esc {
+                if !picker.clear_filter() {
+                    self.crl_picker = None;
+                }
+            } else if let Some(path) = picker.handle_key(key) {
+                self.crl_picker = None;
+                self.load_crl(path);
+            }
+            return false;
+        }
         if let Some(prompt) = &mut self.export {
             match prompt.handle_key(key) {
                 Outcome::Editing => self.message = None,
@@ -375,9 +398,74 @@ impl EntryDetails {
                     }
                 }
             }
+            KeyCode::Char('l') if self.pane == Pane::Diagnostics => {
+                if let View::Chain(chain) = &self.view
+                    && !chain.certificates.is_empty()
+                {
+                    let directory = path_bar::directory(&self.path);
+                    match FilePicker::new(&directory) {
+                        Ok(picker) => self.crl_picker = Some(picker),
+                        Err(error) => {
+                            self.message =
+                                Some((format!("Could not open file browser: {error}"), true));
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('L') if self.pane == Pane::Diagnostics => {
+                if let View::Chain(chain) = &mut self.view
+                    && chain.has_crl()
+                {
+                    chain.set_crl(None);
+                    self.invalidate_diagnostics_cache();
+                    self.scroll = 0;
+                    self.message = Some(("Cleared revocation list check.".into(), false));
+                }
+            }
             code => self.handle_key(code),
         }
         false
+    }
+
+    fn load_crl(&mut self, path: PathBuf) {
+        let data = match read_limited(&path, MAX_KEYSTORE_SIZE) {
+            Ok(data) => data,
+            Err(error) => {
+                self.message = Some((
+                    format!("Could not read '{}': {error}", path.display()),
+                    true,
+                ));
+                return;
+            }
+        };
+        let (der, list) = match revocation_list::parse_file(&data) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.message = Some((
+                    format!("Could not load CRL '{}': {error}.", path.display()),
+                    true,
+                ));
+                return;
+            }
+        };
+        if let View::Chain(chain) = &mut self.view {
+            let label = path.display().to_string();
+            chain.set_crl(Some(LoadedCrl { path, der, list }));
+            self.invalidate_diagnostics_cache();
+            self.scroll = 0;
+            self.message = Some((format!("Checked chain against CRL '{label}'."), false));
+        }
+    }
+
+    fn invalidate_diagnostics_cache(&self) {
+        *self.cache.diagnostics.borrow_mut() = None;
+        let mut rows = self.cache.rows.borrow_mut();
+        if rows
+            .as_ref()
+            .is_some_and(|(key, _)| key.0 == Pane::Diagnostics)
+        {
+            *rows = None;
+        }
     }
 
     /// Asks for the file name of an export of `scope`.
@@ -621,8 +709,18 @@ impl EntryDetails {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let (shortcuts, tree_title, details_title) = match &self.view {
-            View::Chain(_) => (
-                "Tab Focus | ↑/↓ j/k Navigate | PgUp/PgDn Home/End Scroll | Esc Back | q / Ctrl+C Quit\nd Diagnostics | a ASN.1 | p PEM | f SHA-256/SHA-1 | x Export certificate | X Chain | K Public key",
+            View::Chain(chain) => (
+                match self.pane {
+                    Pane::Diagnostics if chain.has_crl() => {
+                        "Tab Focus | ↑/↓ j/k Navigate | PgUp/PgDn Home/End Scroll | Esc Back | q / Ctrl+C Quit\nd Diagnostics | a ASN.1 | p PEM | f SHA-256/SHA-1 | l/L Check/Clear CRL | x Export certificate | X Chain | K Public key"
+                    }
+                    Pane::Diagnostics if !chain.certificates.is_empty() => {
+                        "Tab Focus | ↑/↓ j/k Navigate | PgUp/PgDn Home/End Scroll | Esc Back | q / Ctrl+C Quit\nd Diagnostics | a ASN.1 | p PEM | f SHA-256/SHA-1 | l Check CRL | x Export certificate | X Chain | K Public key"
+                    }
+                    _ => {
+                        "Tab Focus | ↑/↓ j/k Navigate | PgUp/PgDn Home/End Scroll | Esc Back | q / Ctrl+C Quit\nd Diagnostics | a ASN.1 | p PEM | f SHA-256/SHA-1 | x Export certificate | X Chain | K Public key"
+                    }
+                },
                 "Certificate hierarchy",
                 match self.pane {
                     Pane::Details => "Certificate details",
@@ -754,6 +852,9 @@ impl EntryDetails {
         self.max_scroll = max_scroll;
         self.scroll = scroll;
         frame.render_widget(path_bar::line(&self.path), path_area);
+        if let Some(picker) = &mut self.crl_picker {
+            picker.draw_titled(frame, " Choose revocation list (CRL) ");
+        }
     }
 
     /// The export result, then either the export name being typed or the shortcuts.
@@ -2027,5 +2128,101 @@ mod tests {
                 assert!(!view.sha1, "{modifiers:?} + {letter}");
             }
         }
+    }
+
+    #[test]
+    fn chain_diagnostics_crl_picker_loads_reports_and_clears_local_crl() {
+        use crate::test_support::{TestDirectory, ed25519_certificate, ed25519_crl};
+        use ratatui::crossterm::event::KeyModifiers;
+
+        let dir = TestDirectory::new();
+        let store_path = dir.path().join("chain.pem");
+        let crl_path = dir.path().join("ca.crl");
+        let junk_path = dir.path().join("junk.crl");
+        std::fs::write(&crl_path, ed25519_crl()).unwrap();
+        std::fs::write(&junk_path, b"not a crl").unwrap();
+
+        // ed25519_crl() is signed by key 9 (CN=ca), revoking 0x01A4 (keyCompromise) and 0x0F.
+        let ca = ed25519_certificate("ca", "ca", 9, 9);
+        let leaf = ed25519_certificate("leaf", "ca", 0x0f, 9);
+        let mut view = EntryDetails::new(&entry(vec![leaf, ca]), &store_path);
+
+        // `l` outside diagnostics does nothing.
+        assert!(!view.handle_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)));
+        assert!(!view.capturing_input());
+
+        // Enter diagnostics and verify `l Check CRL` is advertised.
+        view.handle_key(KeyCode::Char('d'));
+        let screen = draw(&mut view, 120, 30);
+        assert!(screen.contains("l Check CRL"));
+        assert!(screen.contains("Revocation: not checked."));
+
+        // Open the CRL picker with `l`; typing `q` filters instead of quitting.
+        assert!(!view.handle_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)));
+        assert!(view.capturing_input());
+        assert!(!view.exporting());
+        assert!(draw(&mut view, 100, 24).contains("Choose revocation list (CRL)"));
+        assert!(!view.handle_event(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)));
+        // First Esc clears the filter, second Esc closes the picker.
+        assert!(!view.handle_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(view.capturing_input());
+        assert!(!view.handle_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(!view.capturing_input());
+
+        // Select the invalid CRL file: reports red error without crashing.
+        view.handle_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        for ch in "junk.crl".chars() {
+            view.handle_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        view.handle_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!view.capturing_input());
+        assert!(
+            view.message
+                .as_ref()
+                .is_some_and(|(m, failed)| *failed && m.contains("Could not load CRL"))
+        );
+
+        // Select the valid CRL file.
+        view.handle_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        for ch in "ca.crl".chars() {
+            view.handle_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        view.handle_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!view.capturing_input());
+        assert!(view.message.as_ref().is_some_and(|(_, failed)| !*failed));
+
+        // Check diagnostics text at a time within the CRL's update window (2026-01-10)
+        // and after its Next Update (2026-02-10).
+        let in_window = crown::asn1::Asn1Time::new(2026, 1, 10, 0, 0, 0, true)
+            .unwrap()
+            .to_unix();
+        let after_next = crown::asn1::Asn1Time::new(2026, 2, 10, 0, 0, 0, true)
+            .unwrap()
+            .to_unix();
+        let text_current = view.text(in_window).to_string();
+        assert!(text_current.contains("Trust: not checked."));
+        assert!(
+            text_current
+                .contains("CRL signature: verified with the public key of Certificate 2 (CN=ca)")
+        );
+        assert!(text_current.contains("CRL freshness: current"));
+        assert!(
+            text_current.contains(
+                "Certificate 1 (CN=leaf), serial 0x0F: REVOKED on 2026-01-01 00:00:00 UTC"
+            )
+        );
+
+        let text_stale = view.text(after_next).to_string();
+        assert!(text_stale.contains("out of date (past Next Update 2026-01-31 00:00:00 UTC)"));
+
+        // Footer now advertises `l/L Check/Clear CRL` and keeps `x Export certificate`;
+        // pressing `L` clears the CRL check.
+        let loaded_screen = draw(&mut view, 120, 30);
+        assert!(loaded_screen.contains("l/L Check/Clear CRL"));
+        assert!(loaded_screen.contains("x Export certificate"));
+        view.handle_event(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::NONE));
+        let cleared = view.text(in_window).to_string();
+        assert!(cleared.contains("Revocation: not checked."));
+        assert!(!cleared.contains("[CRL]"));
     }
 }

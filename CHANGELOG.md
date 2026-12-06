@@ -5,6 +5,17 @@ All notable changes to keystore-tui are listed here. Versions follow
 
 ## 1.2.0
 
+- Check a stored certificate chain offline against a local CRL file in chain
+  diagnostics (`l` to choose a PEM or DER CRL, `L` to clear): verifies the CRL
+  signature against a matching issuer certificate in the stored chain before
+  checking issued serial numbers, displays revocation date and reason for listed
+  serials, reports lists past `Next Update` (or before `This Update` / missing
+  `Next Update`), marks unlisted certificates that expired before `This Update`
+  as `UNKNOWN` unless a valid, non-critical `ExpiredCertsOnCRL` extension
+  covers retention, and accounts for issuer/key identity (`cRLSign`, AKI/SKI),
+  incomplete or malformed chains, and CRL scope/critical extensions (Delta CRLs,
+  Issuing Distribution Point restrictions, and indirect CRLs) while keeping the
+  existing trust disclaimer and offline operation.
 - Verify certificate revocation list (CRL) signatures offline when an issuer
   certificate is available (such as in a PEM file holding both a revocation list
   and its issuer certificate, matching by issuer name, Authority/Subject Key

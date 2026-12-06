@@ -10,6 +10,7 @@ use ratatui::{
 use super::{hierarchy_row, public_key_text, signature_line, weakness_lines, write_extensions};
 use crate::certificate::{
     self, Summary,
+    crl_check::{self, LoadedCrl},
     details::{Details, time_text},
     signature::{self, Signature},
 };
@@ -27,6 +28,8 @@ pub(super) struct ChainView {
     pub(super) signatures: Vec<Option<Signature>>,
     /// The hierarchy labels, root first: each subject indented by its depth.
     labels: Vec<String>,
+    /// Optional local CRL chosen for offline chain diagnostics.
+    crl: Option<LoadedCrl>,
 }
 
 impl ChainView {
@@ -82,14 +85,28 @@ impl ChainView {
                 .collect(),
             signatures,
             labels,
+            crl: None,
         }
+    }
+
+    pub(super) fn has_crl(&self) -> bool {
+        self.crl.is_some()
+    }
+
+    pub(super) fn set_crl(&mut self, crl: Option<LoadedCrl>) {
+        self.crl = crl;
     }
 
     pub(super) fn diagnostics(&self, now: i64) -> Text<'static> {
         use crate::certificate::diagnostics::{self, Status};
+        let revocation_note = if self.crl.is_some() {
+            "Trust: not checked. Revocation: offline check against chosen CRL only (not full validation)."
+        } else {
+            "Trust: not checked. Revocation: not checked."
+        };
         let mut lines = vec![
             Line::from("Offline checks of the stored chain (leaf first)."),
-            Line::from("Trust: not checked. Revocation: not checked."),
+            Line::from(revocation_note),
             Line::from(
                 "Not full path validation: name constraints, policies, purpose and hostname are not checked.",
             ),
@@ -99,21 +116,37 @@ impl ChainView {
             Line::from("No certificates are fetched; no system trust store is used."),
             Line::from(""),
         ];
-        for finding in diagnostics::check(&self.metadata, &self.signatures, self.chain_warning, now)
-        {
+        let push_finding = |lines: &mut Vec<Line<'static>>, finding: diagnostics::Finding| {
             let (tag, color) = match finding.status {
                 Status::Info => ("CERTIFICATE", ratatui::style::Color::Reset),
+                Status::Crl => ("CRL", ratatui::style::Color::Reset),
                 Status::Pass => ("PASS", ratatui::style::Color::Green),
                 Status::Problem => ("PROBLEM", ratatui::style::Color::Red),
                 Status::Unknown => ("UNKNOWN", ratatui::style::Color::Yellow),
             };
             lines.push(Line::from(format!("[{tag}] {}", finding.message)).fg(color));
+        };
+        if let Some(crl) = &self.crl {
+            for finding in crl_check::check(
+                &self.certificates,
+                &self.metadata,
+                &self.signatures,
+                crl,
+                now,
+            ) {
+                push_finding(&mut lines, finding);
+            }
+            lines.push(Line::from(""));
+        }
+        for finding in diagnostics::check(&self.metadata, &self.signatures, self.chain_warning, now)
+        {
+            push_finding(&mut lines, finding);
         }
         Text::from(lines)
     }
 
     /// The inclusive time window containing `now` during which no certificate
-    /// in the chain crosses a validity boundary (`not_before` or `not_after`).
+    /// in the chain (nor any loaded CRL) crosses a validity/update boundary.
     pub(super) fn diagnostics_window(&self, now: i64) -> std::ops::RangeInclusive<i64> {
         let mut from = i64::MIN;
         let mut until = i64::MAX;
@@ -124,15 +157,20 @@ impl ChainView {
                 continue;
             }
             if now < start {
-                until = until.min(start - 1);
+                until = until.min(start.saturating_sub(1));
             } else if now > end {
-                from = from.max(end + 1);
+                from = from.max(end.saturating_add(1));
             } else {
                 from = from.max(start);
                 until = until.min(end);
             }
         }
-        from..=until
+        let window = from..=until;
+        if let Some(crl) = &self.crl {
+            crl_check::tighten_window(window, &crl.list, now)
+        } else {
+            window
+        }
     }
 
     /// The hierarchy, root first, indented by depth.

@@ -331,18 +331,23 @@ fn crl_number(value: &[u8]) -> CryptoResult<Vec<String>> {
 }
 
 /// Why a certificate was revoked.
-fn reason_code(value: &[u8]) -> CryptoResult<Vec<String>> {
+/// The RFC 5280 reason name (or `Reason N` for an unknown code) of a Reason Code extension value.
+pub(crate) fn reason_code_text(value: &[u8]) -> CryptoResult<String> {
     let mut reader = Reader::new(value);
     let (tag, content) = reader.read_tlv()?;
     reader.expect_end()?;
     match content {
         // An ENUMERATED of one byte.
-        &[code] if tag == Tag::universal(0x0a) => Ok(vec![
-            crown::x509::extensions::CrlReason::from_u8(code)
-                .map_or_else(|_| format!("Reason {code}"), |reason| reason.name().into()),
-        ]),
+        &[code] if tag == Tag::universal(0x0a) => {
+            Ok(crown::x509::extensions::CrlReason::from_u8(code)
+                .map_or_else(|_| format!("Reason {code}"), |reason| reason.name().into()))
+        }
         _ => Err(CryptoError::StrError("invalid reason code")),
     }
+}
+
+fn reason_code(value: &[u8]) -> CryptoResult<Vec<String>> {
+    Ok(vec![reason_code_text(value)?])
 }
 
 fn subject_key_id(value: &[u8]) -> CryptoResult<Vec<String>> {

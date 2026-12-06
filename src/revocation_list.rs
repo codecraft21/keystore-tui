@@ -239,6 +239,33 @@ pub fn issuer_name(encoding: &[u8]) -> Option<String> {
         .and_then(|issuer| name_alias(&issuer))
 }
 
+/// Reads a single certificate revocation list from PEM (`X509 CRL`) or DER bytes.
+/// Non-CRL PEM blocks (such as certificates in a combined PEM file) are ignored.
+pub(crate) fn parse_file(data: &[u8]) -> Result<(Vec<u8>, List), &'static str> {
+    if crate::certificate_file::is_pem(data) {
+        let text = std::str::from_utf8(data).map_err(|_| "PEM file is not valid UTF-8 text")?;
+        let blocks = crown::asn1::pem::parse(text).map_err(|_| "malformed PEM block")?;
+        let mut crls = blocks
+            .into_iter()
+            .filter(|block| block.label == PEM_LABEL)
+            .map(|block| block.data);
+        let Some(der) = crls.next() else {
+            return Err("the file does not contain a revocation list");
+        };
+        if crls.next().is_some() {
+            return Err(
+                "the file contains multiple revocation lists; choose a file with one revocation list",
+            );
+        }
+        let list = List::parse(&der).map_err(|_| "the revocation list could not be decoded")?;
+        Ok((der, list))
+    } else {
+        let list =
+            List::parse(data).map_err(|_| "the file is not a valid certificate revocation list")?;
+        Ok((data.to_vec(), list))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +503,49 @@ mod tests {
                 Signature::Failed("the signature does not match")
             ))
         );
+    }
+
+    #[test]
+    fn parse_file_accepts_pem_der_and_combined_bundles_and_rejects_invalid_or_multiple() {
+        use crown::asn1::pem;
+
+        let crl_der = ed25519_crl();
+        let (parsed_der, parsed_list) = parse_file(&crl_der).unwrap();
+        assert_eq!(parsed_der, crl_der);
+        assert_eq!(parsed_list.issuer.to_string(), "CN=ca");
+
+        let crl_pem = pem::encode(PEM_LABEL, &crl_der);
+        let (parsed_der, _) = parse_file(crl_pem.as_bytes()).unwrap();
+        assert_eq!(parsed_der, crl_der);
+
+        // PEM file holding both a certificate and one CRL succeeds and extracts the CRL.
+        let cert_pem = pem::encode(
+            "CERTIFICATE",
+            crate::test_support::fixture_certificate_der(),
+        );
+        let combined = format!("{cert_pem}\n{crl_pem}");
+        let (parsed_der, _) = parse_file(combined.as_bytes()).unwrap();
+        assert_eq!(parsed_der, crl_der);
+
+        // Multiple CRLs in one PEM file are rejected.
+        let double = format!("{crl_pem}\n{crl_pem}");
+        assert!(
+            parse_file(double.as_bytes())
+                .unwrap_err()
+                .contains("multiple")
+        );
+
+        // PEM without any CRL is rejected.
+        assert!(
+            parse_file(cert_pem.as_bytes())
+                .unwrap_err()
+                .contains("does not contain a revocation list")
+        );
+
+        // Malformed CRL inside PEM or invalid DER is rejected.
+        let bad_pem = pem::encode(PEM_LABEL, b"not-der");
+        assert!(parse_file(bad_pem.as_bytes()).is_err());
+        assert!(parse_file(b"not-a-crl").is_err());
+        assert!(parse_file(crate::test_support::fixture_certificate_der()).is_err());
     }
 }
