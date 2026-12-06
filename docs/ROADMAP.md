@@ -86,36 +86,37 @@ Done: all four items.
 Planned extensions to the completed 1.1 scope. The write rules above apply
 here too.
 
-1. **Optional backup** when saving a keystore.
-2. **Legacy OpenSSL PEM** (done): import keys encrypted in OpenSSL's older PEM
+1. **Legacy OpenSSL PEM** (done): import keys encrypted in OpenSSL's older PEM
    format, and export `RSA PRIVATE KEY` and `EC PRIVATE KEY` PEM files,
    optionally encrypted.
-3. **Separate key passwords when copying or converting** (done): prompt for
+2. **Separate key passwords when copying or converting** (done): prompt for
    a key's own password when the source keystore password cannot unlock it.
-4. **PKCS #7 CA replies** (done): write signed replies (and exported
+3. **PKCS #7 CA replies** (done): write signed replies (and exported
    certificates or chains) as DER-encoded `.p7b` / `.p7c` files.
-5. **Verify revocation-list signatures** when reading a CRL with an available
+4. **Verify revocation-list signatures** when reading a CRL with an available
    issuer certificate.
 
 The items below check revocation offline, against files the user supplies.
 They need no network access, and they lead up to the online checks planned
 for release 2.0.
 
-6. **Check a chain against a revocation list file:** in the chain
+5. **Check a chain against a revocation list file:** in the chain
    diagnostics, choose a CRL file and see, for each certificate the list's
    issuer issued, whether its serial number is revoked, with the revocation
    time and reason. The check uses only a list whose signature verifies with
-   the issuer's key (item 5), and it reports when the list is out of date
+   the issuer's key (item 4), and it reports when the list is out of date
    (past its Next Update).
-7. **Revocation status in the chain diagnostics:** each certificate shows
+6. **Revocation status in the chain diagnostics:** each certificate shows
    REVOKED, NOT REVOKED, or UNKNOWN (no list given, the issuer doesn't match,
    or the list's signature can't be checked). The report still says that
    trust is not checked.
 
 ## Release 2.0
 
-Online checks. Because they need network access, they change the promise
-that the app works fully offline, so they get a major version. They also
+### Online checks
+
+Online checks need network access, which changes the promise that the app
+works fully offline, so they get a major version. They also
 need new dependencies: an HTTP client with TLS, and OCSP encoding.
 
 Rules for every network feature:
@@ -136,12 +137,16 @@ Rules for every network feature:
    query the OCSP responder named in its Authority Information Access
    extension, or download the CRL from its CRL Distribution Points, and
    check the response's signature. The result appears as in the offline
-   checks of release 1.2 (items 6 and 7).
+   checks of release 1.2 (items 5 and 6).
 2. **Fetch missing issuers:** download an issuer certificate that the
    keystore lacks from the CA Issuers location in the Authority Information
    Access extension, to complete a chain for the diagnostics and the online
    revocation check. A fetched certificate is added to the keystore only
    when the user imports it.
+
+### Keystore saving
+
+- **Optional backup** when saving a keystore.
 
 ## Out of scope
 
