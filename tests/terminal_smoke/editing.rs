@@ -778,6 +778,7 @@ fn sign_request_and_key_pair_then_quit_restores_terminal() {
 
 /// SPEC: [Signing certificates](../../docs/SPEC.md#signing-certificates),
 /// [Revocation lists](../../docs/SPEC.md#revocation-lists),
+/// [Signature checks](../../docs/SPEC.md#signature-checks),
 /// [Certificate files](../../docs/SPEC.md#certificate-files),
 /// [Quitting and terminal restoration](../../docs/SPEC.md#quitting-and-terminal-restoration).
 #[test]
@@ -795,6 +796,14 @@ fn sign_revocation_list_read_it_back_and_quit_restores_terminal() {
     app.send(b"w");
     app.expect(&["Saved"]);
 
+    // Export the CA certificate to pair with the revocation list later.
+    app.send(b"\rx");
+    app.expect(&["Save certificate to:"]);
+    app.send(b"\x15ca.pem\r");
+    app.expect(&["Saved certificate to"]);
+    app.send(b"\x1b");
+    app.expect(&["ca", "Private key"]);
+
     app.send(b"S");
     app.expect(&["Sign with 'ca':", "l Revocation list"]);
     app.send(b"l");
@@ -809,15 +818,30 @@ fn sign_revocation_list_read_it_back_and_quit_restores_terminal() {
     let saved = fs::read_to_string(directory.join("q.crl")).unwrap();
     assert!(saved.starts_with("-----BEGIN X509 CRL-----\n"));
 
-    // The new file opens into its details.
+    // A standalone CRL opens into its details without an issuer certificate.
     app.send(b"oq.crl\r");
     app.expect(&[
         "Revocation list details",
         "Issuer: CN=smoke ca",
+        "[unchecked]",
         "x Export revocation list",
     ]);
     app.send(b"\x1b[F"); // End scrolls to the revoked certificates.
     app.expect(&["Serial Number: 0x01A4", "Reason Code: keyCompromise"]);
+    app.send(b"\x1b");
+    app.expect(&["1 entries | Sort: alias"]);
+
+    // Paired with its issuer certificate in a PEM bundle, the CRL signature verifies.
+    let ca_pem = fs::read_to_string(directory.join("ca.pem")).unwrap();
+    fs::write(directory.join("bundle.pem"), format!("{saved}{ca_pem}")).unwrap();
+    app.send(b"obundle.pem\r");
+    app.expect(&["2 entries | Sort: alias", "Revocation list"]);
+    app.send(b"\r");
+    app.expect(&[
+        "Revocation list details",
+        "CN=smoke ca [verified]",
+        "Signature: verified with the public key of CN=smoke ca.",
+    ]);
     app.send(b"q");
     app.assert_restored();
 }

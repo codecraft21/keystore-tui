@@ -133,7 +133,7 @@ pub(crate) fn name(oid: &ObjectIdentifier) -> Option<&'static str> {
         .map(|(_, name, _)| *name)
 }
 
-pub(super) fn fields(encoding: &[u8]) -> CryptoResult<(ObjectIdentifier, bool, &[u8])> {
+pub(crate) fn fields(encoding: &[u8]) -> CryptoResult<(ObjectIdentifier, bool, &[u8])> {
     let mut extension = single_sequence(encoding)?;
     let oid = extension.read_oid()?;
     let critical = if extension.peek_tag()? == der::BOOLEAN {
@@ -144,6 +144,41 @@ pub(super) fn fields(encoding: &[u8]) -> CryptoResult<(ObjectIdentifier, bool, &
     let value = extension.read_octet_string()?;
     extension.expect_end()?;
     Ok((oid, critical, value))
+}
+
+/// The `keyIdentifier` bytes of a Subject Key Identifier extension value.
+pub(crate) fn subject_key_id_bytes(value: &[u8]) -> Option<&[u8]> {
+    let mut reader = Reader::new(value);
+    let id = reader.read_octet_string().ok()?;
+    reader.expect_end().ok()?;
+    (!id.is_empty()).then_some(id)
+}
+
+/// The `keyIdentifier` bytes of an Authority Key Identifier extension value, if present.
+pub(crate) fn authority_key_id_bytes(value: &[u8]) -> Option<&[u8]> {
+    let mut reader = single_sequence(value).ok()?;
+    let mut id = None;
+    let mut seen: u8 = 0;
+    while !reader.is_empty() {
+        let (tag, field) = reader.read_tlv().ok()?;
+        let bit = if tag == Tag::context(0) {
+            1
+        } else if tag == Tag::context_constructed(1) {
+            2
+        } else if tag == Tag::context(2) {
+            4
+        } else {
+            return None;
+        };
+        if seen & bit != 0 || field.is_empty() {
+            return None;
+        }
+        seen |= bit;
+        if bit == 1 {
+            id = Some(field);
+        }
+    }
+    id
 }
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";

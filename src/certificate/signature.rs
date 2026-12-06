@@ -1,9 +1,12 @@
-//! Checks a certificate's signature against the public key of the certificate
-//! stored as its issuer, and a certificate request's against its own key. This
-//! is offline and makes no trust decisions: names, validity, constraints, and
-//! revocation are not checked.
+//! Checks a certificate's or revocation list's signature against the public key
+//! of the certificate stored as its issuer, and a certificate request's against
+//! its own key. This is offline and makes no trust decisions: names, validity,
+//! constraints, and revocation are not checked.
 use crown::{
-    asn1::{Reader, der::Class},
+    asn1::{
+        Reader,
+        der::{self, Class},
+    },
     error::CryptoError,
     x509::{AlgorithmIdentifier, SignatureAlgorithm, keys::PublicKey, keys::SubjectPublicKeyInfo},
 };
@@ -22,7 +25,9 @@ pub enum Signature {
 /// repeat the algorithm.
 struct Signed<'a> {
     tbs: &'a [u8],
-    inner_algorithm: Option<&'a [u8]>,
+    /// The algorithm repeated inside the signed part, paired with the failure
+    /// reason if it differs from `outer_algorithm`.
+    inner_algorithm: Option<(&'a [u8], &'static str)>,
     outer_algorithm: &'a [u8],
     value: &'a [u8],
 }
@@ -38,7 +43,10 @@ fn signed(der: &[u8]) -> Option<Signed<'_>> {
     let mut fields = Reader::new(tbs).read_sequence().ok()?;
     skip_version(&mut fields)?;
     fields.read_raw_tlv().ok()?; // Serial number.
-    let inner_algorithm = Some(fields.read_raw_tlv().ok()?);
+    let inner_algorithm = Some((
+        fields.read_raw_tlv().ok()?,
+        "the signature algorithm differs inside the certificate",
+    ));
     Some(Signed {
         tbs,
         inner_algorithm,
@@ -106,6 +114,45 @@ pub fn verify(certificate: &[u8], issuer: &[u8]) -> Signature {
     check(&signed, spki)
 }
 
+/// Checks a certificate revocation list's signature with the public key in `issuer`.
+pub fn verify_crl(crl: &[u8], issuer: &[u8]) -> Signature {
+    let Some(signed) = signed_crl(crl) else {
+        return Signature::Unchecked("the revocation list could not be decoded");
+    };
+    let Some(spki) = subject_public_key_info(issuer) else {
+        return match parse_algorithm(signed.outer_algorithm) {
+            Err(reason) => Signature::Unchecked(reason),
+            Ok(_) => Signature::Unchecked("the issuer certificate could not be decoded"),
+        };
+    };
+    check(&signed, spki)
+}
+
+/// A revocation list's signed parts.
+fn signed_crl(crl: &[u8]) -> Option<Signed<'_>> {
+    let mut reader = Reader::new(crl);
+    let mut list = reader.read_sequence().ok()?;
+    reader.expect_end().ok()?;
+    let tbs = list.read_raw_tlv().ok()?;
+    let outer_algorithm = list.read_raw_tlv().ok()?;
+    let value = list.read_bit_string_bytes().ok()?;
+    list.expect_end().ok()?;
+    let mut fields = Reader::new(tbs).read_sequence().ok()?;
+    if !fields.is_empty() && fields.peek_tag().ok()? == der::INTEGER {
+        fields.read_raw_tlv().ok()?; // Optional version.
+    }
+    let inner_algorithm = Some((
+        fields.read_raw_tlv().ok()?,
+        "the signature algorithm differs inside the revocation list",
+    ));
+    Some(Signed {
+        tbs,
+        inner_algorithm,
+        outer_algorithm,
+        value,
+    })
+}
+
 /// Checks a PKCS#10 certificate request's signature with its own public key.
 /// A match shows the request is intact and was signed with the private key
 /// matching the public key it contains.
@@ -162,11 +209,10 @@ fn check(signed: &Signed<'_>, spki: &[u8]) -> Signature {
         }
         Err(_) => return Signature::Unchecked("the public key could not be decoded"),
     };
-    if signed
-        .inner_algorithm
-        .is_some_and(|inner| inner != signed.outer_algorithm)
+    if let Some((inner, mismatch_reason)) = signed.inner_algorithm
+        && inner != signed.outer_algorithm
     {
-        return Signature::Failed("the signature algorithm differs inside the certificate");
+        return Signature::Failed(mismatch_reason);
     }
     if !compatible(&algorithm, &key) {
         return Signature::Failed("the key type cannot make this signature");
@@ -342,5 +388,117 @@ mod tests {
             result,
             Signature::Unchecked(_) | Signature::Failed("the signature does not match")
         ));
+    }
+
+    #[test]
+    fn verifies_revocation_list_signatures_and_reports_failures_and_unchecked_cases() {
+        use crate::test_support::{ed25519_crl, ed25519_pkcs8};
+        use crown::{
+            asn1::{Asn1Time, oid},
+            x509::{keys::PrivateKeyInfo, name::Name},
+        };
+
+        let ca = ed25519_certificate("ca", "ca", 9, 9);
+        let other = ed25519_certificate("ca", "ca", 10, 10);
+        let crl = ed25519_crl();
+        assert_eq!(verify_crl(&crl, &ca), Signature::Verified);
+
+        // Minimal v1 CRL (omitting optional version) signed with Ed25519.
+        let ed25519_alg =
+            der::algorithm_identifier(&ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None);
+        let this_update = Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap();
+        let v1_tbs = der::sequence(
+            &[
+                ed25519_alg.clone(),
+                Name::from_common_name("ca").encode(),
+                der::time(&this_update),
+            ]
+            .concat(),
+        );
+        let key = PrivateKeyInfo::parse(&ed25519_pkcs8(9))
+            .unwrap()
+            .decode()
+            .unwrap();
+        let mut rng = crate::test_support::TestRng(1);
+        let sig = SignatureAlgorithm::Ed25519
+            .sign(&key, &v1_tbs, &mut rng)
+            .unwrap();
+        let v1_crl = der::sequence(&[v1_tbs, ed25519_alg, der::bit_string(0, &sig)].concat());
+        assert_eq!(verify_crl(&v1_crl, &ca), Signature::Verified);
+
+        // Wrong issuer, altered signature, incompatible key type, algorithm mismatch.
+        let mismatch = Signature::Failed("the signature does not match");
+        assert_eq!(verify_crl(&crl, &other), mismatch);
+        let mut altered = crl.clone();
+        let last = altered.len() - 1;
+        altered[last] ^= 1;
+        assert_eq!(verify_crl(&altered, &ca), mismatch);
+        assert_eq!(
+            verify_crl(&crl, fixture_certificate_der()),
+            Signature::Failed("the key type cannot make this signature")
+        );
+        let ed448 = [1, 3, 101, 113];
+        assert_eq!(
+            verify_crl(&replace_algorithm(&crl, 1, &ed448), &ca),
+            Signature::Failed("the signature algorithm differs inside the revocation list")
+        );
+
+        // Unchecked cases: undecodable CRL/issuer, trailing bytes, extra elements,
+        // non-zero unused bits, unsupported signature algorithm or key type.
+        let unknown = [1, 2, 3, 4];
+        for (list, issuer, reason) in [
+            (
+                b"junk".to_vec(),
+                ca.clone(),
+                "the revocation list could not be decoded",
+            ),
+            (
+                [crl.as_slice(), &[0]].concat(),
+                ca.clone(),
+                "the revocation list could not be decoded",
+            ),
+            (
+                replace_algorithm(&crl, 1, &unknown),
+                ca.clone(),
+                "the signature algorithm is not supported",
+            ),
+            (
+                replace_algorithm(&crl, 1, &unknown),
+                b"junk".to_vec(),
+                "the signature algorithm is not supported",
+            ),
+            (
+                crl.clone(),
+                b"junk".to_vec(),
+                "the issuer certificate could not be decoded",
+            ),
+            (
+                crl.clone(),
+                [ca.as_slice(), &[0]].concat(),
+                "the issuer certificate could not be decoded",
+            ),
+            (
+                crl.clone(),
+                replace_algorithm(&ca, 1, &unknown),
+                "the key type is not supported",
+            ),
+        ] {
+            assert_eq!(verify_crl(&list, &issuer), Signature::Unchecked(reason));
+        }
+
+        let mut inner = Reader::new(&crl).read_sequence().unwrap();
+        let tbs = inner.read_raw_tlv().unwrap();
+        let alg = inner.read_raw_tlv().unwrap();
+        let sig = inner.read_raw_tlv().unwrap();
+        let extra = der::sequence(&[tbs, alg, sig, &der::null()].concat());
+        assert_eq!(
+            verify_crl(&extra, &ca),
+            Signature::Unchecked("the revocation list could not be decoded")
+        );
+        let unused_bits = der::sequence(&[tbs, alg, &der::bit_string(1, &[0x80])].concat());
+        assert_eq!(
+            verify_crl(&unused_bits, &ca),
+            Signature::Unchecked("the revocation list could not be decoded")
+        );
     }
 }

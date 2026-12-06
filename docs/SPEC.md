@@ -271,7 +271,11 @@ any existing incomplete-entry warnings.
   the file. Requests are never part of a certificate's chain.
 - Each revocation list is one entry of type `Revocation list`, in file order
   too. Its alias is the issuer's common name, else the whole issuer name,
-  else `Revocation list N`. It is never part of a chain; see [Revocation
+  else `Revocation list N`. It is never part of a chain; when the same file
+  also holds a certificate whose subject matches the list's issuer name
+  (compared as for certificate chains, preferring a matching Authority and
+  Subject Key Identifier and then a verifying key when several match), that
+  certificate is used to check the list's signature. See [Revocation
   lists](#revocation-lists).
 - A file with exactly one certificate, request, or revocation list opens straight into its
   detail screen, whether it is opened from the command line or the file
@@ -1208,16 +1212,21 @@ any existing incomplete-entry warnings.
 
 - A revocation list entry opens in the same full-screen view. The top pane,
   titled "Revocation list", has one row: the list's issuer (or `Revocation
-  list (unreadable or unnamed)`) followed by `[unchecked]`. The bottom pane,
-  titled "Revocation list details", has focus when the view opens, so `Up` /
-  `Down` scroll it.
+  list (unreadable or unnamed)`) followed by the signature tag (`[verified]` in
+  green, `[bad signature]` in red, or `[unchecked]`). The bottom pane, titled
+  "Revocation list details", has focus when the view opens, so `Up` / `Down`
+  scroll it.
 - The details show, in order:
   - alias and type
   - version (the stored value plus one, as for certificates; 1 without one)
   - issuer
   - "This Update" and "Next Update" in UTC; `None` without a next update
-  - signature algorithm, and a line saying that the signature is not checked,
-    because the issuer's certificate is not part of a revocation list
+  - signature algorithm, followed by the signature check: when an issuer
+    certificate is available (such as in the same file), it reads `verified
+    with the public key of <issuer subject>.`, `does not verify with the public
+    key of <issuer subject>: <reason>.`, or `not checked (<reason>).`, with the
+    colours and supported algorithms of [Signature checks](#signature-checks);
+    otherwise it reads `not checked (the issuer certificate is not available).`
   - fingerprint, SHA-256 or SHA-1 as for certificates, over the list's bytes
   - "Extensions:", decoded as in [Extensions](#extensions)
   - "Revoked certificates (N):", with for each one its serial number in hex,
@@ -1227,7 +1236,7 @@ any existing incomplete-entry warnings.
   - a closing note that whether the list is current, and whether its issuer
     is trusted, is not checked.
 - A list that cannot be decoded shows "Revocation list could not be
-  decoded." and its fingerprint.
+  decoded." and its fingerprint, and its signature is `[unchecked]`.
 - `x` exports the list; `X`, `K`, and `d` do nothing. See
   [Exporting](#exporting).
 - `a` and `p` show the list's ASN.1 structure and its PEM encoding, an `X509
@@ -1298,7 +1307,9 @@ any existing incomplete-entry warnings.
 - Each certificate's signature is checked with the public key of the next
   certificate in the hierarchy (its stored issuer). The last certificate is
   checked with its own key when it is self-issued (issuer and subject decode to
-  the same name); otherwise its issuer is not stored and it is not checked.
+  the same name); otherwise its issuer is not stored and it is not checked. A
+  revocation list's signature is checked the same way when an issuer
+  certificate is available.
 - Checks run offline when the detail view opens. Only the signature is checked:
   names, validity, basic constraints, key usage, and revocation are not, and no
   trust decision is made. A verified self-signature only shows that the root

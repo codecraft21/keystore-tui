@@ -76,6 +76,34 @@ fn parse_certificate_parts(encoding: &[u8]) -> CryptoResult<ParsedCertificate<'_
     })
 }
 
+/// The Subject Key Identifier bytes of a certificate, if present and
+/// unambiguously encoded.
+pub(crate) fn subject_key_id(encoding: &[u8]) -> Option<Vec<u8>> {
+    let mut parsed = parse_certificate_parts(encoding).ok()?;
+    let mut found = None;
+    while !parsed.tbs_rest.is_empty() {
+        if parsed.tbs_rest.peek_tag().ok()? == der::Tag::context_constructed(3) {
+            let mut explicit = parsed.tbs_rest.read_explicit(3).ok()?;
+            let mut extensions = explicit.read_sequence().ok()?;
+            while !extensions.is_empty() {
+                let raw = extensions.read_raw_tlv().ok()?;
+                let Ok((oid, _, value)) = extensions::fields(raw) else {
+                    continue;
+                };
+                if oid.matches(OID_SUBJECT_KEY_ID) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(extensions::subject_key_id_bytes(value)?.to_vec());
+                }
+            }
+        } else {
+            parsed.tbs_rest.read_raw_tlv().ok()?;
+        }
+    }
+    found
+}
+
 impl Details {
     pub fn parse(encoding: &[u8]) -> CryptoResult<Self> {
         let mut parsed = parse_certificate_parts(encoding)?;
@@ -759,5 +787,44 @@ mod tests {
         );
         let info = ChainInfo::parse(&cert).unwrap();
         assert_eq!(info.authority_key_id, None);
+    }
+
+    #[test]
+    fn extracts_subject_key_id_and_rejects_duplicate_malformed_or_empty() {
+        let valid_ski = extension(&[2, 5, 29, 14], &der::octet_string(&[1, 2, 3, 4]));
+        let cert = metadata_certificate("ca", "ca", &[1], std::slice::from_ref(&valid_ski));
+        assert_eq!(subject_key_id(&cert), Some(vec![1, 2, 3, 4]));
+
+        // Missing SKI extension.
+        let no_ski = metadata_certificate("ca", "ca", &[1], &[]);
+        assert_eq!(subject_key_id(&no_ski), None);
+
+        // Duplicate SKI extension.
+        let second_ski = extension(&[2, 5, 29, 14], &der::octet_string(&[5, 6, 7, 8]));
+        let dup_ski = metadata_certificate("ca", "ca", &[1], &[valid_ski, second_ski]);
+        assert_eq!(subject_key_id(&dup_ski), None);
+
+        // Malformed SKI extension (wrong inner tag and trailing bytes).
+        let wrong_tag = extension(&[2, 5, 29, 14], &der::integer_i64(42));
+        let cert_wrong_tag = metadata_certificate("ca", "ca", &[1], &[wrong_tag]);
+        assert_eq!(subject_key_id(&cert_wrong_tag), None);
+
+        let mut trailing_ski = der::octet_string(&[1, 2, 3]);
+        trailing_ski.push(0x00);
+        let cert_trailing = metadata_certificate(
+            "ca",
+            "ca",
+            &[1],
+            &[extension(&[2, 5, 29, 14], &trailing_ski)],
+        );
+        assert_eq!(subject_key_id(&cert_trailing), None);
+
+        // Empty SKI octet string.
+        let empty_ski = extension(&[2, 5, 29, 14], &der::octet_string(&[]));
+        let cert_empty = metadata_certificate("ca", "ca", &[1], &[empty_ski]);
+        assert_eq!(subject_key_id(&cert_empty), None);
+
+        // Undecodable certificate bytes.
+        assert_eq!(subject_key_id(b"not a certificate"), None);
     }
 }

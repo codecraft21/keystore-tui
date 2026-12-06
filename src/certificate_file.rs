@@ -260,6 +260,11 @@ struct ParsedCert {
     summary: Option<Summary>,
 }
 
+struct ParsedCrl {
+    alias: Option<String>,
+    issuers: Vec<Vec<u8>>,
+}
+
 fn entries(mut items: Vec<Item>) -> Vec<KeystoreEntry> {
     // Requests and revocation lists have no issuer chain.
     let mut certs: Vec<Option<ParsedCert>> = items
@@ -346,6 +351,41 @@ fn entries(mut items: Vec<Item>) -> Vec<KeystoreEntry> {
             Some((certificates, chain_warning))
         })
         .collect();
+    let mut crl_info: Vec<Option<ParsedCrl>> = items
+        .iter()
+        .map(|item| {
+            let Item::Crl {
+                der: crl_der,
+                alias,
+            } = item
+            else {
+                return None;
+            };
+            if by_subject.is_empty() {
+                return Some(ParsedCrl {
+                    alias: alias
+                        .clone()
+                        .unwrap_or_else(|| revocation_list::issuer_name(crl_der)),
+                    issuers: Vec::new(),
+                });
+            }
+            let Ok(issuer_name) = revocation_list::parse_issuer(crl_der) else {
+                return Some(ParsedCrl {
+                    alias: alias.clone().flatten(),
+                    issuers: Vec::new(),
+                });
+            };
+            let alias = alias
+                .clone()
+                .unwrap_or_else(|| certificate::name_alias(&issuer_name));
+            let issuer_key = name_key_from(Some(&issuer_name), &[]);
+            let issuers = by_subject
+                .get(issuer_key.as_slice())
+                .map(|indices| indices.iter().map(|&i| der(i).clone()).collect())
+                .unwrap_or_default();
+            Some(ParsedCrl { alias, issuers })
+        })
+        .collect();
     items
         .into_iter()
         .zip(chain_indices)
@@ -384,12 +424,19 @@ fn entries(mut items: Vec<Item>) -> Vec<KeystoreEntry> {
                     chain_warning: None,
                 }
             }
-            Item::Crl { der, alias } => {
-                let alias = alias.unwrap_or_else(|| revocation_list::issuer_name(&der));
+            Item::Crl { der, .. } => {
+                let parsed = crl_info[index]
+                    .take()
+                    .expect("every CRL has parsed metadata");
                 KeystoreEntry {
-                    alias: alias.unwrap_or_else(|| format!("Revocation list {}", index + 1)),
+                    alias: parsed
+                        .alias
+                        .unwrap_or_else(|| format!("Revocation list {}", index + 1)),
                     certificate: None,
-                    content: Content::Crl(der),
+                    content: Content::Crl {
+                        der,
+                        issuers: parsed.issuers,
+                    },
                     chain_warning: None,
                 }
             }
@@ -514,14 +561,62 @@ mod tests {
         assert!(!file.skipped);
         assert_eq!(aliases(&file), ["ca", "ca"]);
         assert_eq!(file.entries[0].kind(), revocation_list::KIND);
-        assert_eq!(file.entries[0].content, Content::Crl(list.clone()));
+        assert_eq!(
+            file.entries[0].content,
+            Content::Crl {
+                der: list.clone(),
+                issuers: vec![ca.clone()],
+            }
+        );
         assert!(file.entries[0].certificate.is_none());
         assert!(file.entries[0].certificates().is_empty());
-        assert_eq!(file.entries[1].certificates(), [ca]);
+        assert_eq!(file.entries[1].certificates(), std::slice::from_ref(&ca));
+
+        // Multiple same-name certificates are all attached as candidates in
+        // file order so verification and disambiguation happen lazily when the
+        // detail view opens.
+        let other_ca = ed25519_certificate("ca", "ca", 10, 10);
+        let multi = [
+            pem::encode("X509 CRL", &list),
+            pem::encode("CERTIFICATE", &other_ca),
+            pem::encode("CERTIFICATE", &ca),
+        ]
+        .concat();
+        let multi_file = parse(multi.as_bytes()).unwrap();
+        assert_eq!(
+            multi_file.entries[0].content,
+            Content::Crl {
+                der: list.clone(),
+                issuers: vec![other_ca, ca.clone()],
+            }
+        );
+
+        // Pre-parsed CRL aliases are preserved even when certificates are also
+        // present in the file.
+        let preserved = entries(vec![
+            Item::certificate(ca.clone()),
+            Item::Crl {
+                der: list.clone(),
+                alias: Some(Some("preset".into())),
+            },
+            Item::Crl {
+                der: b"not a crl".to_vec(),
+                alias: Some(Some("fallback".into())),
+            },
+        ]);
+        assert_eq!(preserved[1].alias, "preset");
+        assert_eq!(preserved[2].alias, "fallback");
+
         // DER is recognized by its content, and a list without an issuer
         // name is named by its place.
         let file = parse(&list).unwrap();
-        assert_eq!(file.entries[0].content, Content::Crl(list));
+        assert_eq!(
+            file.entries[0].content,
+            Content::Crl {
+                der: list,
+                issuers: Vec::new(),
+            }
+        );
         let empty = crate::signing::Revocations {
             this_update: crown::asn1::Asn1Time::from_unix(0, true),
             next_update: crown::asn1::Asn1Time::from_unix(1, true),

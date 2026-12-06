@@ -297,7 +297,7 @@ impl EntryDetails {
             Content::Request(der) => {
                 View::Request(RequestView::new(der, entry.certificate.clone()))
             }
-            Content::Crl(der) => View::Crl(CrlView::new(der)),
+            Content::Crl { der, issuers } => View::Crl(CrlView::new(der, issuers)),
         };
         let mut details = Self {
             cache: RenderCache::default(),
@@ -971,7 +971,10 @@ mod tests {
 
         let crl = ed25519_crl();
         let crl_entry = KeystoreEntry {
-            content: Content::Crl(crl.clone()),
+            content: Content::Crl {
+                der: crl.clone(),
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
         let mut crl_view = EntryDetails::new(&crl_entry, Path::new(""));
@@ -1287,7 +1290,10 @@ mod tests {
         );
 
         let crl_entry = KeystoreEntry {
-            content: Content::Crl(cert_with_oid.clone()),
+            content: Content::Crl {
+                der: cert_with_oid.clone(),
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
         let mut view = EntryDetails::new(&crl_entry, Path::new(""));
@@ -1567,7 +1573,7 @@ mod tests {
         assert!(screen.contains("x Export revocation list"));
         let text = view.text(0).to_string();
         for expected in [
-            "Alias: ca\nType: Revocation list\n\nVersion: 2\n\nIssuer: CN=ca\n\nThis Update: 2026-01-01 00:00:00 UTC\n\nNext Update: 2026-01-31 00:00:00 UTC\n\nSignature Algorithm: Ed25519\nSignature: not checked (the issuer's certificate is not part of a revocation list).\n\nFingerprint (SHA-256): ",
+            "Alias: ca\nType: Revocation list\n\nVersion: 2\n\nIssuer: CN=ca\n\nThis Update: 2026-01-01 00:00:00 UTC\n\nNext Update: 2026-01-31 00:00:00 UTC\n\nSignature Algorithm: Ed25519\nSignature: not checked (the issuer certificate is not available).\n\nFingerprint (SHA-256): ",
             "Extensions:\n  Authority Key Identifier (2.5.29.35)\n",
             "  CRL Number (2.5.29.20)\n    7\n",
             "Revoked certificates (2):\n  Serial Number: 0x01A4\n    Revoked: 2026-01-01 00:00:00 UTC\n    Reason Code: keyCompromise\n  Serial Number: 0x0F\n    Revoked: 2026-01-01 00:00:00 UTC\n",
@@ -1602,7 +1608,10 @@ mod tests {
         // A list that cannot be decoded, and one without revoked
         // certificates or a next update.
         let unreadable = KeystoreEntry {
-            content: Content::Crl(b"junk".to_vec()),
+            content: Content::Crl {
+                der: b"junk".to_vec(),
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
         let mut view = EntryDetails::new(&unreadable, Path::new(""));
@@ -1617,12 +1626,136 @@ mod tests {
         let algorithm = tbs.signature.encode();
         let bare = der::sequence(&[tbs.encode(), algorithm, der::bit_string(0, &[0; 64])].concat());
         let bare = KeystoreEntry {
-            content: Content::Crl(bare),
+            content: Content::Crl {
+                der: bare,
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
         let text = EntryDetails::new(&bare, Path::new("")).text(0).to_string();
         assert!(text.contains("Next Update: None\n"));
         assert!(text.contains("Revoked certificates (0): None\n"));
+
+        // With an available issuer certificate in the same file, the signature
+        // is verified and styled in green, or red when it fails.
+        let ca = crate::test_support::ed25519_certificate("ca", "ca", 9, 9);
+        let bundle = [
+            pem::encode("X509 CRL", &der),
+            pem::encode("CERTIFICATE", &ca),
+        ]
+        .concat();
+        let parsed = crate::certificate_file::parse(bundle.as_bytes()).unwrap();
+        let mut verified = EntryDetails::new(&parsed.entries[0], Path::new(""));
+        let screen = draw(&mut verified, 120, 60);
+        assert!(screen.contains("> CN=ca [verified]"), "{screen}");
+        let verified_text = verified.text(0);
+        let sig_line = verified_text
+            .lines
+            .iter()
+            .find(|line| line.to_string().starts_with("Signature:"))
+            .unwrap();
+        assert_eq!(
+            sig_line.to_string(),
+            "Signature: verified with the public key of CN=ca."
+        );
+        assert_eq!(sig_line.style.fg, Some(Color::Green));
+
+        let wrong_ca = crate::test_support::ed25519_certificate("ca", "ca", 10, 10);
+        let bad_bundle = [
+            pem::encode("X509 CRL", &der),
+            pem::encode("CERTIFICATE", &wrong_ca),
+        ]
+        .concat();
+        let parsed_bad = crate::certificate_file::parse(bad_bundle.as_bytes()).unwrap();
+        let mut failed = EntryDetails::new(&parsed_bad.entries[0], Path::new(""));
+        let screen = draw(&mut failed, 120, 60);
+        assert!(screen.contains("> CN=ca [bad signature]"), "{screen}");
+        let failed_text = failed.text(0);
+        let sig_line = failed_text
+            .lines
+            .iter()
+            .find(|line| line.to_string().starts_with("Signature:"))
+            .unwrap();
+        assert_eq!(
+            sig_line.to_string(),
+            "Signature: does not verify with the public key of CN=ca: the signature does not match."
+        );
+        assert_eq!(sig_line.style.fg, Some(Color::Red));
+
+        // Multiple same-name certificates in the same bundle: AKI/SKI match
+        // takes precedence over signature fallback, even when the first
+        // certificate's key would verify.
+        let aki = crate::revocation_list::authority_key_id(&der).unwrap();
+        let ca_verifies_wrong_ski = crate::test_support::ed25519_certificate_with_extensions(
+            "ca",
+            "ca",
+            9,
+            9,
+            &[crate::test_support::ski_extension(&[0xaa; 20])],
+        );
+        let ca_matches_aki_wrong_key = crate::test_support::ed25519_certificate_with_extensions(
+            "ca",
+            "ca",
+            10,
+            10,
+            &[crate::test_support::ski_extension(&aki)],
+        );
+        let aki_mismatch_bundle = [
+            pem::encode("X509 CRL", &der),
+            pem::encode("CERTIFICATE", &ca_verifies_wrong_ski),
+            pem::encode("CERTIFICATE", &ca_matches_aki_wrong_key),
+        ]
+        .concat();
+        let parsed_aki_mismatch =
+            crate::certificate_file::parse(aki_mismatch_bundle.as_bytes()).unwrap();
+        let mut aki_failed = EntryDetails::new(&parsed_aki_mismatch.entries[0], Path::new(""));
+        assert!(draw(&mut aki_failed, 120, 60).contains("> CN=ca [bad signature]"));
+
+        // Multiple same-name certificates where AKI/SKI picks the verifying
+        // second certificate, and where neither carries SKI (signature fallback).
+        let ca_matches_aki_right_key = crate::test_support::ed25519_certificate_with_extensions(
+            "ca",
+            "ca",
+            9,
+            9,
+            &[crate::test_support::ski_extension(&aki)],
+        );
+        let aki_match_bundle = [
+            pem::encode("X509 CRL", &der),
+            pem::encode("CERTIFICATE", &wrong_ca),
+            pem::encode("CERTIFICATE", &ca_matches_aki_right_key),
+        ]
+        .concat();
+        let parsed_aki_match = crate::certificate_file::parse(aki_match_bundle.as_bytes()).unwrap();
+        let mut aki_verified = EntryDetails::new(&parsed_aki_match.entries[0], Path::new(""));
+        assert!(draw(&mut aki_verified, 120, 60).contains("> CN=ca [verified]"));
+
+        let fallback_bundle = [
+            pem::encode("X509 CRL", &der),
+            pem::encode("CERTIFICATE", &wrong_ca),
+            pem::encode("CERTIFICATE", &ca),
+        ]
+        .concat();
+        let parsed_fallback = crate::certificate_file::parse(fallback_bundle.as_bytes()).unwrap();
+        let mut fallback_verified = EntryDetails::new(&parsed_fallback.entries[0], Path::new(""));
+        assert!(draw(&mut fallback_verified, 120, 60).contains("> CN=ca [verified]"));
+
+        // An unreadable issuer certificate leaves the CRL unchecked.
+        let unreadable_issuer = KeystoreEntry {
+            content: Content::Crl {
+                der: der.clone(),
+                issuers: vec![b"not a cert".to_vec()],
+            },
+            ..entry(vec![])
+        };
+        let mut unchecked = EntryDetails::new(&unreadable_issuer, Path::new(""));
+        assert!(draw(&mut unchecked, 120, 60).contains("> CN=ca [unchecked]"));
+        assert!(
+            unchecked
+                .text(0)
+                .to_string()
+                .contains("Signature: not checked (the issuer certificate could not be decoded).")
+        );
     }
 
     #[test]
@@ -1776,7 +1909,10 @@ mod tests {
         );
         let crl = der::sequence(&[tbs, ed25519, der::bit_string(0, &[1, 2, 3])].concat());
         let crl_entry = KeystoreEntry {
-            content: Content::Crl(crl),
+            content: Content::Crl {
+                der: crl,
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
         let view = EntryDetails::new(&crl_entry, Path::new(""));
@@ -1817,7 +1953,10 @@ mod tests {
         );
         let crl = der::sequence(&[tbs, ed25519, der::bit_string(0, &[1, 2, 3])].concat());
         let crl_entry = KeystoreEntry {
-            content: Content::Crl(crl),
+            content: Content::Crl {
+                der: crl,
+                issuers: Vec::new(),
+            },
             ..entry(vec![])
         };
 
