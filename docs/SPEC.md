@@ -1450,11 +1450,14 @@ idle, so a missed resize notification does not require a key press to redraw.
   Chain-construction warnings, missing issuers, and unreadable certificates
   remain visible. Empty chains report that no certificates are stored.
 - The report always states that trust is not checked. Without a chosen
-  revocation list, it also states that revocation is not checked. It performs
-  no network access, path building, or system trust-store lookup, and is not full
-  RFC 5280 validation. Name constraints, policy processing, purpose/EKU, hostname,
-  and authority issuer/serial matching are outside these checks. Root certificates
-  are inspected as stored issuers, not treated as trusted anchors.
+  revocation list, it also states that revocation is not checked, and every
+  certificate in the chain shows `Revocation: UNKNOWN` (`no revocation list
+  supplied` for decoded certificates, or `cannot decode certificate` for
+  undecodable ones). It performs no network access, path building, or system
+  trust-store lookup, and is not full RFC 5280 validation. Name constraints,
+  policy processing, purpose/EKU, hostname, and authority issuer/serial matching
+  are outside these checks. Root certificates are inspected as stored issuers,
+  not treated as trusted anchors.
 - When the chain has at least one certificate, `l` in the diagnostics view opens
   the file browser to choose a local certificate revocation list (a PEM file
   holding one `X509 CRL` block, ignoring other PEM blocks, or a DER CRL; size
@@ -1469,7 +1472,8 @@ idle, so a missed resize notification does not require a key press to redraw.
     verifying key as in [Signature checks](#signature-checks).
   - Serial numbers are checked **only** when the list's signature verifies with
     a matching issuer certificate in the stored chain; otherwise the signature
-    failure or missing/unchecked issuer is reported and serials are not checked.
+    failure or missing/unchecked issuer is reported, serials are not checked,
+    and every certificate in the chain shows `Revocation: UNKNOWN`.
   - When verified, the report also checks CRL AKI against the issuer's SKI, the
     issuer certificate's `cRLSign` Key Usage when present, CRL freshness against
     `This Update` and `Next Update` (reporting out-of-date, not-yet-effective,
@@ -1477,20 +1481,30 @@ idle, so a missed resize notification does not require a key press to redraw.
     extensions (Delta CRL Indicator, Issuing Distribution Point scope flags,
     indirect CRL / entry Certificate Issuer, malformed extensions, and unchecked
     critical extensions).
-  - For each decoded certificate in the chain (other than the CRL issuer itself)
-    whose issuer Name, AKI/SKI (when present), and signature verify against the
-    CRL issuer and that falls within the CRL's scope, its canonical serial
-    number is checked against the list. Listed serials report `PROBLEM` with
-    revocation date (UTC) and decoded reason code (or `UNKNOWN` for
-    `removeFromCRL`). Unlisted serials report `PASS` only when no freshness,
-    key-usage, key-identifier, or CRL-scope caveats apply and the certificate
-    has not expired before the CRL's `This Update` (unless a single valid,
-    non-critical `ExpiredCertsOnCRL` (`2.5.29.60`) `GeneralizedTime` extension
-    covers the certificate's `Not After` time), and `UNKNOWN` with the caveats
-    otherwise (since issuers may remove expired entries from subsequent CRLs).
-    Indirect CRLs and malformed or duplicate Issuing Distribution Point
-    extensions do not match serials. Undecodable certificates in the chain are
-    reported as `UNKNOWN`.
+  - Every certificate in the chain displays an explicit per-certificate
+    revocation status: `REVOKED` (`PROBLEM`), `NOT REVOKED` (`PASS`), or
+    `UNKNOWN` (`UNKNOWN`). When one or more certificates in the chain are
+    `REVOKED`, the CRL section at the top of the report also includes a compact
+    `PROBLEM` revocation summary listing the revoked certificate(s) and serial
+    number(s) so the revocation verdict is visible without scrolling. For each
+    decoded certificate (other than the CRL
+    issuer itself) whose issuer Name, AKI/SKI (when present), and signature
+    verify against the CRL issuer and that falls within the CRL's scope, its
+    canonical serial number is checked against the list. Listed serials report
+    `REVOKED` (`PROBLEM`) with revocation date (UTC) and decoded reason code
+    whenever any matching entry is revoking, regardless of entry order or dates;
+    matches consisting only of `removeFromCRL` entries report `UNKNOWN`, and any
+    additional matching entries are reported as notes. Unlisted serials report
+    `NOT REVOKED` (`PASS`) only when no freshness, key-usage, key-identifier, or
+    CRL-scope caveats apply and the certificate has not expired before the CRL's
+    `This Update` (unless a single valid, non-critical `ExpiredCertsOnCRL`
+    (`2.5.29.60`) `GeneralizedTime` extension covers the certificate's `Not
+    After` time), and `UNKNOWN` with the caveats otherwise (since issuers may
+    remove expired entries from subsequent CRLs). The CRL issuer itself,
+    certificates issued by a different issuer or failing AKI/SKI, signature, or
+    scope applicability checks, certificates under indirect CRLs or malformed or
+    duplicate Issuing Distribution Point extensions, and undecodable
+    certificates in the chain all report `UNKNOWN` with the reason.
 
 ## ASN.1 and PEM views
 

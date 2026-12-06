@@ -12,9 +12,42 @@ pub enum Status {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub status: Status,
     pub message: String,
+}
+
+/// Explicit per-certificate revocation result: a mandatory primary status
+/// finding (`REVOKED`, `NOT REVOKED`, or `UNKNOWN`) plus optional detail notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateRevocation {
+    pub status: Finding,
+    pub notes: Vec<Finding>,
+}
+
+impl CertificateRevocation {
+    pub fn new(status: Status, message: impl Into<String>) -> Self {
+        Self {
+            status: Finding {
+                status,
+                message: message.into(),
+            },
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn push_note(&mut self, status: Status, message: impl Into<String>) {
+        self.notes.push(Finding {
+            status,
+            message: message.into(),
+        });
+    }
+
+    fn extend_into(&self, out: &mut Vec<Finding>) {
+        out.push(self.status.clone());
+        out.extend(self.notes.iter().cloned());
+    }
 }
 
 fn add(out: &mut Vec<Finding>, status: Status, message: impl Into<String>) {
@@ -136,6 +169,7 @@ pub(super) fn identifier(info: &Details, authority: bool) -> Result<Option<&[u8]
 pub fn check(
     metadata: &[Option<Details>],
     signatures: &[Option<Signature>],
+    revocation: Option<&[CertificateRevocation]>,
     warning: Option<&str>,
     now: i64,
 ) -> Vec<Finding> {
@@ -155,6 +189,15 @@ pub fn check(
                 Unknown,
                 format!("{label}: cannot decode certificate; checks unavailable."),
             );
+            if let Some(entry) = revocation.and_then(|r| r.get(index)) {
+                entry.extend_into(&mut out);
+            } else {
+                add(
+                    &mut out,
+                    Unknown,
+                    "Revocation: UNKNOWN (cannot decode certificate).",
+                );
+            }
             continue;
         };
         add(
@@ -185,6 +228,21 @@ pub fn check(
                 add(&mut out, Unknown, format!("Signature: {reason}."))
             }
             None => add(&mut out, Unknown, "Signature: issuer unavailable."),
+        }
+        match revocation {
+            None => add(
+                &mut out,
+                Unknown,
+                "Revocation: UNKNOWN (no revocation list supplied).",
+            ),
+            Some(rev) => match rev.get(index) {
+                Some(entry) => entry.extend_into(&mut out),
+                None => add(
+                    &mut out,
+                    Unknown,
+                    "Revocation: UNKNOWN (revocation status unavailable).",
+                ),
+            },
         }
         match metadata.get(index + 1) {
             Some(Some(issuer)) => {
@@ -367,6 +425,7 @@ mod tests {
             chain,
             &vec![Some(Signature::Verified); chain.len()],
             None,
+            None,
             chain.iter().flatten().next().unwrap().not_before.to_unix(),
         )
     }
@@ -388,18 +447,18 @@ mod tests {
         let info = chain[0].as_ref().unwrap();
         for time in [info.not_before.to_unix(), info.not_after.to_unix()] {
             assert!(has(
-                &check(&chain, &[], None, time),
+                &check(&chain, &[], None, None, time),
                 Status::Pass,
                 "within validity period"
             ));
         }
         assert!(has(
-            &check(&chain, &[], None, info.not_before.to_unix() - 1),
+            &check(&chain, &[], None, None, info.not_before.to_unix() - 1),
             Status::Problem,
             "not yet valid"
         ));
         assert!(has(
-            &check(&chain, &[], None, info.not_after.to_unix() + 1),
+            &check(&chain, &[], None, None, info.not_after.to_unix() + 1),
             Status::Problem,
             "expired"
         ));
@@ -437,7 +496,7 @@ mod tests {
         chain[1].as_mut().unwrap().not_after = chain[0].as_ref().unwrap().not_before;
         let time = chain[0].as_ref().unwrap().not_before.to_unix() + 1;
         assert!(has(
-            &check(&chain, &[], None, time),
+            &check(&chain, &[], None, None, time),
             Status::Problem,
             "expired"
         ));
@@ -492,18 +551,25 @@ mod tests {
         let report = check(
             &chain,
             &[Some(Signature::Unchecked("unsupported algorithm"))],
+            None,
             Some("cycle"),
             0,
         );
         assert!(has(&report, Status::Unknown, "unsupported algorithm"));
         assert!(has(&report, Status::Unknown, "cycle"));
         assert!(has(
-            &check(&chain, &[Some(Signature::Failed("bad signature"))], None, 0),
+            &check(
+                &chain,
+                &[Some(Signature::Failed("bad signature"))],
+                None,
+                None,
+                0
+            ),
             Status::Problem,
             "bad signature"
         ));
         assert!(has(
-            &check(&[], &[], None, 0),
+            &check(&[], &[], None, None, 0),
             Status::Unknown,
             "No certificates"
         ));
@@ -584,5 +650,96 @@ mod tests {
         ] {
             assert!(key_id(&bad, true).is_err());
         }
+    }
+
+    #[test]
+    fn every_certificate_reports_revocation_status_with_and_without_crl() {
+        let chain = vec![cert("leaf", "ca", &[]), None, cert("root", "root", &ca(0))];
+        let time = chain[0].as_ref().unwrap().not_before.to_unix();
+
+        // Without a CRL, every decoded cert gets UNKNOWN (no revocation list supplied)
+        // and undecodable certs get UNKNOWN (cannot decode certificate).
+        let no_crl = check(&chain, &[], None, None, time);
+        let rev_lines: Vec<&Finding> = no_crl
+            .iter()
+            .filter(|f| f.message.starts_with("Revocation: "))
+            .collect();
+        assert_eq!(rev_lines.len(), 3);
+        assert_eq!(rev_lines[0].status, Status::Unknown);
+        assert_eq!(
+            rev_lines[0].message,
+            "Revocation: UNKNOWN (no revocation list supplied)."
+        );
+        assert_eq!(rev_lines[1].status, Status::Unknown);
+        assert_eq!(
+            rev_lines[1].message,
+            "Revocation: UNKNOWN (cannot decode certificate)."
+        );
+        assert_eq!(rev_lines[2].status, Status::Unknown);
+        assert_eq!(
+            rev_lines[2].message,
+            "Revocation: UNKNOWN (no revocation list supplied)."
+        );
+
+        // With explicit per-certificate revocation findings, each cert renders its own status.
+        let mut first = CertificateRevocation::new(
+            Status::Problem,
+            "Revocation: REVOKED (serial 0x01) on 2026-01-01 00:00:00 UTC (reason: keyCompromise).",
+        );
+        first.push_note(
+            Status::Unknown,
+            "Revocation: revoked entry has a malformed extension.",
+        );
+        let per_cert = vec![
+            first,
+            CertificateRevocation::new(
+                Status::Unknown,
+                "Revocation: UNKNOWN (cannot decode certificate).",
+            ),
+            CertificateRevocation::new(
+                Status::Pass,
+                "Revocation: NOT REVOKED (serial 0x02 not listed in this CRL).",
+            ),
+        ];
+        let with_crl = check(&chain, &[], Some(&per_cert), None, time);
+        let rev_lines: Vec<&Finding> = with_crl
+            .iter()
+            .filter(|f| f.message.starts_with("Revocation: "))
+            .collect();
+        assert_eq!(rev_lines.len(), 4);
+        assert_eq!(rev_lines[0].status, Status::Problem);
+        assert!(rev_lines[0].message.contains("REVOKED"));
+        assert_eq!(rev_lines[1].status, Status::Unknown);
+        assert!(rev_lines[1].message.contains("malformed extension"));
+        assert_eq!(rev_lines[2].status, Status::Unknown);
+        assert!(rev_lines[2].message.contains("UNKNOWN"));
+        assert_eq!(rev_lines[3].status, Status::Pass);
+        assert!(rev_lines[3].message.contains("NOT REVOKED"));
+
+        // When a CRL report is supplied but shorter than the chain, missing entries
+        // report status unavailable rather than misleadingly claiming no CRL was supplied.
+        let short_report = check(&chain, &[], Some(&[]), None, time);
+        let short_rev: Vec<&Finding> = short_report
+            .iter()
+            .filter(|f| f.message.starts_with("Revocation: "))
+            .collect();
+        assert_eq!(short_rev.len(), 3);
+        assert_eq!(
+            short_rev[0].message,
+            "Revocation: UNKNOWN (revocation status unavailable)."
+        );
+        assert_eq!(
+            short_rev[1].message,
+            "Revocation: UNKNOWN (cannot decode certificate)."
+        );
+        assert_eq!(
+            short_rev[2].message,
+            "Revocation: UNKNOWN (revocation status unavailable)."
+        );
+        assert!(
+            !short_report
+                .iter()
+                .any(|f| f.message.contains("no revocation list supplied"))
+        );
     }
 }
