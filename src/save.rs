@@ -699,7 +699,7 @@ impl Document {
                             kind == Kind::SecretKey,
                             certificates,
                         ),
-                        Content::Request(_) | Content::Crl(_) => (false, false, Vec::new()),
+                        Content::Request(_) | Content::Crl { .. } => (false, false, Vec::new()),
                     };
                     if !is_key && !is_secret {
                         certificates.truncate(1);

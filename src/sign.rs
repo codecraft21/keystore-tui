@@ -74,7 +74,7 @@ fn verified_request(file: &str, data: &[u8]) -> Result<Vec<u8>, String> {
         .into_iter()
         .filter_map(|entry| match entry.content {
             Content::Request(request) => Some(request),
-            Content::Certificates { .. } | Content::Crl(_) => None,
+            Content::Certificates { .. } | Content::Crl { .. } => None,
         })
         .collect();
     let request = match requests.len() {

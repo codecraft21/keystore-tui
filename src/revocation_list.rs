@@ -1,5 +1,5 @@
-//! X.509 certificate revocation lists (CRLs), read for display only. Whether
-//! a list is current or trusted is not checked.
+//! X.509 certificate revocation lists (CRLs), read for inspection and offline
+//! signature verification. Whether a list is current or trusted is not checked.
 use std::borrow::Cow;
 
 use crown::{
@@ -9,9 +9,10 @@ use crown::{
 };
 
 use crate::certificate::{
-    details::{serial_text, signature_name},
-    extensions::Extension,
+    details::{self, serial_text, signature_name},
+    extensions::{self, Extension},
     name_alias,
+    signature::{self, Signature},
 };
 
 pub const KIND: &str = "Revocation list";
@@ -136,6 +137,83 @@ impl List {
             extensions,
             revoked,
         })
+    }
+}
+
+/// The Authority Key Identifier's `keyIdentifier` bytes, if present and
+/// unambiguously encoded. Skips `revokedCertificates` without decoding
+/// individual entries.
+pub(crate) fn authority_key_id(encoding: &[u8]) -> Option<Vec<u8>> {
+    let mut header = parse_header(encoding).ok()?;
+    let tbs = &mut header.tbs_rest;
+    if !tbs.is_empty() && tbs.peek_tag().ok()? == der::SEQUENCE {
+        tbs.read_raw_tlv().ok()?;
+    }
+    if !tbs.is_empty() && tbs.peek_tag().ok()? == der::Tag::context_constructed(0) {
+        let mut explicit = tbs.read_explicit(0).ok()?;
+        let mut exts = explicit.read_sequence().ok()?;
+        explicit.expect_end().ok()?;
+        let mut found = None;
+        while !exts.is_empty() {
+            let raw = exts.read_raw_tlv().ok()?;
+            let Ok((oid, _, value)) = extensions::fields(raw) else {
+                continue;
+            };
+            if oid.matches(extensions::OID_AUTHORITY_KEY_ID) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(extensions::authority_key_id_bytes(value)?.to_vec());
+            }
+        }
+        return found;
+    }
+    None
+}
+
+/// Selects the issuer certificate for `crl` from `candidates` whose subject
+/// already matches the CRL's issuer name, and returns it paired with its
+/// signature verification result.
+///
+/// When several candidates share the issuer name, prefers those whose Subject
+/// Key Identifier matches the CRL's Authority Key Identifier, then one whose
+/// key verifies the CRL's signature, falling back to the first candidate so a
+/// bad or unchecked signature is still reported. Each candidate is verified at
+/// most once.
+pub(crate) fn select_issuer<'a>(
+    crl: &[u8],
+    candidates: &[&'a [u8]],
+) -> Option<(&'a [u8], Signature)> {
+    match candidates {
+        [] => None,
+        [only] => Some((*only, signature::verify_crl(crl, only))),
+        many => {
+            let narrowed: Vec<&'a [u8]> = if let Some(aki) = authority_key_id(crl) {
+                let matched: Vec<_> = many
+                    .iter()
+                    .copied()
+                    .filter(|cert| details::subject_key_id(cert).as_deref() == Some(aki.as_slice()))
+                    .collect();
+                if matched.is_empty() {
+                    many.to_vec()
+                } else {
+                    matched
+                }
+            } else {
+                many.to_vec()
+            };
+            let mut first = None;
+            for &cert in &narrowed {
+                let sig = signature::verify_crl(crl, cert);
+                if sig == Signature::Verified {
+                    return Some((cert, sig));
+                }
+                if first.is_none() {
+                    first = Some((cert, sig));
+                }
+            }
+            first
+        }
     }
 }
 
@@ -281,5 +359,122 @@ mod tests {
             None
         );
         assert_eq!(issuer_name(crate::test_support::OPENSSL_REQUEST_DER), None);
+    }
+
+    #[test]
+    fn extracts_authority_key_id_and_selects_matching_issuer_candidate() {
+        use crate::test_support::{
+            TestRng, ed25519_certificate, ed25519_certificate_with_extensions, ed25519_pkcs8,
+            ski_extension,
+        };
+        use crown::{
+            asn1::oid,
+            x509::{SignatureAlgorithm, keys::PrivateKeyInfo},
+        };
+
+        let crl = ed25519_crl();
+        let aki = authority_key_id(&crl).expect("signed CRL carries AKI");
+
+        let ca_right = ed25519_certificate("ca", "ca", 9, 9);
+        let ca_wrong = ed25519_certificate("ca", "ca", 10, 10);
+        assert_eq!(select_issuer(&crl, &[]), None);
+        // Single candidate is returned with its verification result so a bad
+        // signature is still reported.
+        assert_eq!(
+            select_issuer(&crl, &[ca_wrong.as_slice()]),
+            Some((
+                ca_wrong.as_slice(),
+                Signature::Failed("the signature does not match")
+            ))
+        );
+
+        // Real AKI/SKI selection where the match changes the result compared
+        // with signature fallback: first candidate can verify (key 9) but has
+        // a different SKI, while second candidate matches AKI/SKI (key 10).
+        let ca_verifies_wrong_ski =
+            ed25519_certificate_with_extensions("ca", "ca", 9, 9, &[ski_extension(&[0xaa; 20])]);
+        let ca_matches_aki_wrong_key =
+            ed25519_certificate_with_extensions("ca", "ca", 10, 10, &[ski_extension(&aki)]);
+        assert_eq!(
+            select_issuer(
+                &crl,
+                &[
+                    ca_verifies_wrong_ski.as_slice(),
+                    ca_matches_aki_wrong_key.as_slice(),
+                ]
+            ),
+            Some((
+                ca_matches_aki_wrong_key.as_slice(),
+                Signature::Failed("the signature does not match")
+            ))
+        );
+
+        // Neither candidate verifies: AKI/SKI still selects the second
+        // candidate instead of falling back to the first.
+        let ca_wrong_other_ski =
+            ed25519_certificate_with_extensions("ca", "ca", 11, 11, &[ski_extension(&[0xbb; 20])]);
+        assert_eq!(
+            select_issuer(
+                &crl,
+                &[
+                    ca_wrong_other_ski.as_slice(),
+                    ca_matches_aki_wrong_key.as_slice(),
+                ]
+            ),
+            Some((
+                ca_matches_aki_wrong_key.as_slice(),
+                Signature::Failed("the signature does not match")
+            ))
+        );
+
+        // Multiple candidates sharing the matching SKI fall back to the
+        // verifying key among the AKI/SKI-matched subset.
+        let ca_matches_aki_right_key =
+            ed25519_certificate_with_extensions("ca", "ca", 9, 9, &[ski_extension(&aki)]);
+        assert_eq!(
+            select_issuer(
+                &crl,
+                &[
+                    ca_matches_aki_wrong_key.as_slice(),
+                    ca_matches_aki_right_key.as_slice(),
+                ]
+            ),
+            Some((ca_matches_aki_right_key.as_slice(), Signature::Verified))
+        );
+
+        // v1 CRL without AKI: falls back to verifying key among candidates.
+        let ed25519_alg =
+            der::algorithm_identifier(&ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None);
+        let this_update = Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap();
+        let v1_tbs = der::sequence(
+            &[
+                ed25519_alg.clone(),
+                Name::from_common_name("ca").encode(),
+                der::time(&this_update),
+            ]
+            .concat(),
+        );
+        let key = PrivateKeyInfo::parse(&ed25519_pkcs8(9))
+            .unwrap()
+            .decode()
+            .unwrap();
+        let sig = SignatureAlgorithm::Ed25519
+            .sign(&key, &v1_tbs, &mut TestRng(2))
+            .unwrap();
+        let v1_crl = der::sequence(&[v1_tbs, ed25519_alg, der::bit_string(0, &sig)].concat());
+        assert_eq!(authority_key_id(&v1_crl), None);
+        assert_eq!(
+            select_issuer(&v1_crl, &[ca_wrong.as_slice(), ca_right.as_slice()]),
+            Some((ca_right.as_slice(), Signature::Verified))
+        );
+        // When no candidate verifies, falls back to the first candidate.
+        let ca_other = ed25519_certificate("ca", "ca", 11, 11);
+        assert_eq!(
+            select_issuer(&v1_crl, &[ca_wrong.as_slice(), ca_other.as_slice()]),
+            Some((
+                ca_wrong.as_slice(),
+                Signature::Failed("the signature does not match")
+            ))
+        );
     }
 }

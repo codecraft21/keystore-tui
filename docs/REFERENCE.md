@@ -399,10 +399,11 @@ export the request instead.
 A certificate revocation list (`.crl`, PEM or DER) opens in the same view. The
 details show its issuer, its two update times, its extensions, such as the
 CRL number, and each revoked certificate's serial number, revocation time, and
-reason. The signature is not checked, because the issuer's certificate is not
-part of the list, and neither is whether the list is current. `x` exports the
-list, and `a` and `p` show its [ASN.1 structure and PEM
-encoding](#asn1-and-pem-views).
+reason. When the issuer's certificate is in the same file, the list's signature
+is checked offline with its public key (`[verified]` in green, `[bad signature]`
+in red, or `[unchecked]`); otherwise the signature is not checked, and neither
+is whether the list is current or its issuer trusted. `x` exports the list, and
+`a` and `p` show its [ASN.1 structure and PEM encoding](#asn1-and-pem-views).
 
 ## Certificate requests
 

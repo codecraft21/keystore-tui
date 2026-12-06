@@ -69,8 +69,9 @@ pub enum Content {
     },
     /// A PKCS#10 certificate request's DER.
     Request(Vec<u8>),
-    /// A certificate revocation list's DER.
-    Crl(Vec<u8>),
+    /// A certificate revocation list's DER, with candidate issuer certificates
+    /// from the same file whose subject matches the list's issuer name.
+    Crl { der: Vec<u8>, issuers: Vec<Vec<u8>> },
 }
 
 /// The type of an entry that stores certificates (or none, for a secret key).
@@ -101,7 +102,7 @@ impl KeystoreEntry {
         match &self.content {
             Content::Certificates { kind, .. } => kind.label(),
             Content::Request(_) => certificate_request::KIND,
-            Content::Crl(_) => revocation_list::KIND,
+            Content::Crl { .. } => revocation_list::KIND,
         }
     }
 
@@ -109,7 +110,7 @@ impl KeystoreEntry {
     pub fn certificates(&self) -> &[Vec<u8>] {
         match &self.content {
             Content::Certificates { certificates, .. } => certificates,
-            Content::Request(_) | Content::Crl(_) => &[],
+            Content::Request(_) | Content::Crl { .. } => &[],
         }
     }
 }

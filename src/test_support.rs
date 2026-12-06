@@ -261,6 +261,17 @@ fn signed_metadata_certificate(
 /// A certificate with an Ed25519 key made from the synthetic secret
 /// `[key; 32]`, signed with the synthetic secret `[issuer_key; 32]`.
 pub fn ed25519_certificate(subject: &str, issuer: &str, key: u8, issuer_key: u8) -> Vec<u8> {
+    ed25519_certificate_with_extensions(subject, issuer, key, issuer_key, &[])
+}
+
+/// Like `ed25519_certificate`, with v3 extensions appended to the TBS certificate.
+pub fn ed25519_certificate_with_extensions(
+    subject: &str,
+    issuer: &str,
+    key: u8,
+    issuer_key: u8,
+    extensions: &[Vec<u8>],
+) -> Vec<u8> {
     use crown::{
         asn1::{Reader, der, oid::ObjectIdentifier},
         ed25519,
@@ -278,20 +289,34 @@ pub fn ed25519_certificate(subject: &str, issuer: &str, key: u8, issuer_key: u8)
         &ObjectIdentifier::new(&[1, 3, 101, 112]).unwrap(),
     ));
     let public = ed25519::public_from_secret(&[key; 32]);
-    let tbs = der::sequence(
-        &[
-            der::explicit(0, &der::integer_i64(2)),
-            der::integer_i64(i64::from(key)),
-            algorithm.clone(),
-            Name::from_common_name(issuer).encode(),
-            validity.to_vec(),
-            Name::from_common_name(subject).encode(),
-            der::sequence(&[algorithm.clone(), der::bit_string(0, &public)].concat()),
-        ]
-        .concat(),
-    );
+    let mut body = [
+        der::explicit(0, &der::integer_i64(2)),
+        der::integer_i64(i64::from(key)),
+        algorithm.clone(),
+        Name::from_common_name(issuer).encode(),
+        validity.to_vec(),
+        Name::from_common_name(subject).encode(),
+        der::sequence(&[algorithm.clone(), der::bit_string(0, &public)].concat()),
+    ]
+    .concat();
+    if !extensions.is_empty() {
+        body.extend(der::explicit(3, &der::sequence(&extensions.concat())));
+    }
+    let tbs = der::sequence(&body);
     let signature = ed25519::sign(&[issuer_key; 32], &tbs);
     der::sequence(&[tbs, algorithm, der::bit_string(0, &signature)].concat())
+}
+
+/// A Subject Key Identifier X.509 extension carrying `key_id`.
+pub fn ski_extension(key_id: &[u8]) -> Vec<u8> {
+    use crown::asn1::{der, oid::ObjectIdentifier};
+    der::sequence(
+        &[
+            der::oid(&ObjectIdentifier::new(&[2, 5, 29, 14]).unwrap()),
+            der::octet_string(&der::octet_string(key_id)),
+        ]
+        .concat(),
+    )
 }
 
 /// A certificate request with these attributes and an Ed25519 key made from

@@ -93,8 +93,8 @@ here too.
    a key's own password when the source keystore password cannot unlock it.
 3. **PKCS #7 CA replies** (done): write signed replies (and exported
    certificates or chains) as DER-encoded `.p7b` / `.p7c` files.
-4. **Verify revocation-list signatures** when reading a CRL with an available
-   issuer certificate.
+4. **Verify revocation-list signatures** (done): verify a revocation list's
+   signature offline when reading a CRL with an available issuer certificate.
 
 The items below check revocation offline, against files the user supplies.
 They need no network access, and they lead up to the online checks planned

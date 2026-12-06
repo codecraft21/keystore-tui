@@ -5,6 +5,11 @@ All notable changes to keystore-tui are listed here. Versions follow
 
 ## 1.2.0
 
+- Verify certificate revocation list (CRL) signatures offline when an issuer
+  certificate is available (such as in a PEM file holding both a revocation list
+  and its issuer certificate, matching by issuer name, Authority/Subject Key
+  Identifier, and verifying key), showing `[verified]`, `[bad signature]`, or
+  `[unchecked]` and the `Signature:` result in the revocation list detail view.
 - Speed up large revocation list and entry detail rendering (opening, resizing,
   fingerprint toggling, ASN.1, and PEM) by fast-pathing single-row ASCII line
   wrapping, stopping ASN.1 dumps once the 20,000-line limit is reached, and
