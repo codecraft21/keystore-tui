@@ -26,7 +26,7 @@ include = [
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 sha1 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 zeroize = "1"
-crown = { version = "0.31.1", default-features = false, features = ["alloc"] }
+crown = { version = "0.34.0", default-features = false, features = ["alloc"] }
 getrandom = { version = "0.4.3", default-features = false }
 
 # The PTY smoke tests (tests/terminal_smoke/); already a crossterm dependency.
